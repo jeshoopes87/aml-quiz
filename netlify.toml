@@ -1,0 +1,13 @@
+[build]
+  publish = "public"
+  command = "echo 'nothing to build'"
+
+[functions]
+  node_bundler = "esbuild"
+  external_node_modules = ["express", "pg", "serverless-http"]
+
+# Static files in /public are served first; every other path goes to the app.
+[[redirects]]
+  from = "/*"
+  to = "/.netlify/functions/app/:splat"
+  status = 200
