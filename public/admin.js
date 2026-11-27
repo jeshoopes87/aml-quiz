@@ -18,3 +18,58 @@
     if (sms) mark(sms.dataset.tok);
   });
 })();
+
+// Search boxes: filter a table's rows by name or phone number as you type.
+document.querySelectorAll('input[data-search]').forEach((box) => {
+  const table = document.getElementById(box.dataset.search);
+  const none = table && table.parentElement.querySelector('.none');
+  if (!table) return;
+  box.addEventListener('input', () => {
+    const q = box.value.trim().toLowerCase();
+    const digits = q.replace(/\D/g, '');
+    const words = q.replace(/[\d()+\-.]/g, ' ').split(/\s+/).filter(Boolean);
+    let shown = 0;
+    table.querySelectorAll('tr[data-s]').forEach((tr) => {
+      const s = tr.dataset.s;
+      const ok = !q || ((!digits || s.includes(digits)) && words.every((w) => s.includes(w)));
+      tr.hidden = !ok;
+      if (ok) shown++;
+    });
+    if (none) none.hidden = shown > 0 || !q;
+  });
+});
+
+// "Who should get it?" chooser on the quiz page.
+(function () {
+  const form = document.getElementById('whoform');
+  if (!form) return;
+  const box = document.getElementById('pickbox');
+  const count = document.getElementById('pickcount');
+  const boxes = () => [...form.querySelectorAll('input[name=phones]')];
+  const update = () => { count.textContent = boxes().filter((b) => b.checked).length; };
+  form.addEventListener('change', (e) => {
+    if (e.target.name === 'who') box.hidden = e.target.value !== 'pick';
+    if (e.target.name === 'group') form.querySelector('input[name=who][value=group]').checked = true;
+    update();
+  });
+  form.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pick]');
+    if (!b) return;
+    boxes().forEach((c) => { if (!c.closest('tr').hidden) c.checked = b.dataset.pick === 'all'; });
+    update();
+  });
+  form.addEventListener('submit', (e) => {
+    const who = form.querySelector('input[name=who]:checked').value;
+    if (who === 'pick' && !boxes().some((b) => b.checked)) { e.preventDefault(); alert('Tick at least one person.'); }
+  });
+})();
+
+// Employees page: change someone's group by typing in the Group box.
+document.querySelectorAll('input[data-group-phone]').forEach((input) => {
+  input.addEventListener('change', () => {
+    const body = new URLSearchParams({ group: input.value });
+    fetch(`/admin/employees/${encodeURIComponent(input.dataset.groupPhone)}/group`, { method: 'POST', body, credentials: 'same-origin' })
+      .then((r) => { input.classList.toggle('saved', r.ok); input.classList.toggle('failed', !r.ok); })
+      .catch(() => input.classList.add('failed'));
+  });
+});

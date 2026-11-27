@@ -53,6 +53,10 @@ CREATE TABLE IF NOT EXISTS amlquiz.assignments (
   UNIQUE (quiz_id, phone)
 );
 CREATE INDEX IF NOT EXISTS assignments_quiz ON amlquiz.assignments (quiz_id);
+-- Added later (safe to run on existing data): optional group per employee,
+-- and past results are kept when someone is removed from the employee list.
+ALTER TABLE amlquiz.employees ADD COLUMN IF NOT EXISTS group_name text;
+ALTER TABLE amlquiz.assignments DROP CONSTRAINT IF EXISTS assignments_phone_fkey;
 ALTER TABLE amlquiz.quizzes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE amlquiz.employees ENABLE ROW LEVEL SECURITY;
 ALTER TABLE amlquiz.assignments ENABLE ROW LEVEL SECURITY;
@@ -98,18 +102,29 @@ module.exports = {
   async listEmployees() {
     return q('SELECT * FROM amlquiz.employees ORDER BY name');
   },
+  async listGroups() {
+    return (await q(`SELECT group_name AS name, count(*)::int AS n FROM amlquiz.employees WHERE group_name IS NOT NULL GROUP BY 1 ORDER BY 1`));
+  },
+  async setGroup(phone, group) {
+    await q('UPDATE amlquiz.employees SET group_name = $2 WHERE phone = $1', [phone, (group || '').trim() || null]);
+  },
   async employeeCount() {
     return (await one('SELECT count(*)::int AS n FROM amlquiz.employees')).n;
   },
+  // A blank group leaves an existing person's group as it was.
   async upsertEmployees(list) {
-    const byPhone = new Map(list.map((e) => [e.phone, e.name])); // last one wins on duplicates
+    const byPhone = new Map(list.map((e) => [e.phone, e])); // last one wins on duplicates
     if (!byPhone.size) return { added: 0, updated: 0 };
+    const people = [...byPhone.values()];
     const rows = await q(`
-      INSERT INTO amlquiz.employees (phone, name)
-      SELECT * FROM unnest($1::text[], $2::text[])
-      ON CONFLICT (phone) DO UPDATE SET name = EXCLUDED.name
+      INSERT INTO amlquiz.employees (phone, name, group_name)
+      SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
+      ON CONFLICT (phone) DO UPDATE SET name = EXCLUDED.name,
+        group_name = COALESCE(EXCLUDED.group_name, amlquiz.employees.group_name)
         WHERE amlquiz.employees.name IS DISTINCT FROM EXCLUDED.name
-      RETURNING (xmax = 0) AS inserted`, [[...byPhone.keys()], [...byPhone.values()]]);
+           OR (EXCLUDED.group_name IS NOT NULL AND amlquiz.employees.group_name IS DISTINCT FROM EXCLUDED.group_name)
+      RETURNING (xmax = 0) AS inserted`,
+      [people.map((e) => e.phone), people.map((e) => e.name), people.map((e) => (e.group || '').trim() || null)]);
     // Keep the name copied onto existing quiz links in step with the employee list.
     await q(`UPDATE amlquiz.assignments a SET name = e.name FROM amlquiz.employees e WHERE a.phone = e.phone AND a.name <> e.name`);
     const added = rows.filter((r) => r.inserted).length;

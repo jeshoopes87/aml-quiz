@@ -52,12 +52,14 @@ function employeesFromCsv(text) {
   if (!rows.length) return { good: [], bad: [] };
   const header = rows[0].map((h) => h.toLowerCase());
   const hasHeader = header.some((h) => /name|phone|mobile|cell/.test(h));
-  let nameIdx = 0, phoneIdx = 1, firstIdx = -1, lastIdx = -1;
+  let nameIdx = 0, phoneIdx = 1, firstIdx = -1, lastIdx = -1, groupIdx = -1;
   if (hasHeader) {
     phoneIdx = header.findIndex((h) => /phone|mobile|cell|number/.test(h));
     firstIdx = header.findIndex((h) => /first/.test(h));
     lastIdx = header.findIndex((h) => /last/.test(h));
-    nameIdx = header.findIndex((h) => /name/.test(h) && !/first|last/.test(h));
+    nameIdx = header.findIndex((h) => /name/.test(h) && !/first|last|group|team|department/.test(h));
+    groupIdx = header.findIndex((h) => /group|department|dept|team|branch|location|office/.test(h));
+    if (groupIdx === nameIdx || groupIdx === phoneIdx) groupIdx = -1;
   }
   const good = [], bad = [];
   rows.slice(hasHeader ? 1 : 0).forEach((r, i) => {
@@ -66,7 +68,8 @@ function employeesFromCsv(text) {
       : r[nameIdx];
     const phone = normalizePhone(r[phoneIdx]);
     name = (name || '').trim();
-    if (name && phone) good.push({ name, phone });
+    const group = groupIdx >= 0 ? (r[groupIdx] || '').trim().slice(0, 60) : '';
+    if (name && phone) good.push({ name, phone, group });
     else bad.push({ line: i + (hasHeader ? 2 : 1), text: r.join(', ') });
   });
   return { good, bad };

@@ -56,3 +56,21 @@ code { background:#eef0f3; padding:0 4px; border-radius:4px; }
 .acts { display:flex; gap:6px; flex-wrap:wrap; }
 .mini, button.mini, a.mini { padding:5px 10px; font-size:.85em; margin:0; }
 button.mini { background:#fff; color:var(--accent); border:1px solid var(--accent); }
+input.search { margin:8px 0; max-width:420px; }
+tr[hidden] { display:none; }
+details summary { cursor:pointer; color:var(--bad); font-weight:600; white-space:nowrap; }
+ul.misses { margin:6px 0 0; padding-left:18px; font-size:.9em; min-width:220px; }
+ul.misses li { margin-bottom:6px; }
+span.bad { color:var(--bad); } span.ok { color:var(--ok); }
+.qres.wrong { background:#fff6f6; }
+.perq td:last-child { font-size:.9em; }
+.who .radio { margin:6px 0; align-items:center; }
+.who select { font:inherit; padding:6px; border:1px solid var(--line); border-radius:6px; }
+.picklist-wrap { max-height:320px; overflow:auto; border:1px solid var(--line); border-radius:8px; margin-bottom:8px; }
+.picklist-wrap table { border:0; margin:0; }
+.picklist-wrap td { padding:4px 8px; }
+.picklist-wrap .radio { margin:0; }
+input.groupin { padding:4px 8px; margin:0; min-width:120px; }
+input.groupin.saved { border-color:var(--ok); }
+input.groupin.failed { border-color:var(--bad); }
+.results td:nth-child(2) { white-space:nowrap; }

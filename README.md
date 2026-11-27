@@ -4,11 +4,13 @@ Runs on **Netlify** (the website) and **Supabase** (the database). GitHub holds 
 
 What it does:
 
-- **Quiz builder:** 10 multiple-choice questions, 4 answers each, with a passing score.
-- **Employees:** bulk upload a CSV of names and phone numbers. Only the **name and phone number** are saved; extra columns like addresses are dropped.
+- **Quiz builder:** as many multiple-choice questions as you need (2 to 4 answers each). Blank questions are skipped. Set a passing score.
+- **Send again:** **Send again as a new round** copies a quiz so you can send it again later. Earlier results are kept on the original.
+- **Employees:** bulk upload a CSV of names and phone numbers, with an optional group column (department, team, branch). Only the **name, phone number and group** are saved; extra columns like addresses are dropped. Send a quiz to everyone, to one group, or to specific people you pick.
+- **Search:** find anyone by name, phone number or group on the employee list and on each quiz's results.
 - **Personal links:** one click creates a private link for every employee. Next to each name there's a **Text** button that opens your phone's Messages app with the number and message filled in, and a **Copy link** button. Either one marks the person as texted.
 - **Employee side:** they answer on their phone, then **sign** (finger-drawn or typed) under "I confirm I personally completed this quiz."
-- **Results:** who's done, scores, every answer, and the signature with a timestamp. Each result prints or saves as a PDF, and everything downloads as a CSV.
+- **Results:** who's done, scores, **which wrong answer each person picked**, a per-question breakdown of what everyone chose, and the signature with a timestamp. Each result prints or saves as a PDF, and everything downloads as a CSV.
 
 ---
 
@@ -62,7 +64,7 @@ Optional: give it a nicer address under **Domain management** (for example `quiz
 
 You can edit the text message on the quiz page. `{link}` becomes each person's own link and `{first}` their first name.
 
-Once anyone has submitted, the questions lock so every result is graded against the same quiz. **Let them retake** on a result page clears it so the same link works again.
+Once anyone has submitted, the questions lock so every result is graded against the same quiz. To send the same quiz again, or change it for a later round, use **Send again as a new round**. Removing someone from the employee list keeps their past results. **Let them retake** on a result page clears it so the same link works again.
 
 ---
 
