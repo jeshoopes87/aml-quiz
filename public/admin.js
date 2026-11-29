@@ -1,6 +1,6 @@
 // Quiz dashboard: "Copy link" and "Text" buttons mark the person as texted.
 (function () {
-  const mark = (tok) => fetch(`/admin/a/${tok}/manual-sent`, { method: 'POST', credentials: 'same-origin', keepalive: true })
+  const mark = (tok) => tok && fetch(`/admin/a/${tok}/manual-sent`, { method: 'POST', credentials: 'same-origin', keepalive: true })
     .then(() => {
       const st = document.querySelector(`#r-${tok} .st .pill`);
       if (st && /Not sent/.test(st.textContent)) st.textContent = 'Texted by you';
@@ -134,4 +134,26 @@ document.querySelectorAll('input[data-group-phone]').forEach((input) => {
   });
   window.addEventListener('pageshow', (e) => { if (e.persisted) check(); }); // page restored from the phone's back/forward cache
   setInterval(() => { if (!document.hidden) check(); }, 5 * 60 * 1000);
+})();
+
+// "Text everyone" group text buttons: build the link the way this phone's Messages app expects,
+// and mark those people as texted when tapped.
+(function () {
+  const ua = navigator.userAgent;
+  const apple = /iPhone|iPad|iPod|Macintosh/.test(ua);
+  const samsung = /Samsung|SM-[A-Z0-9]/i.test(ua);
+  document.querySelectorAll('a.groupsms').forEach((a) => {
+    const nums = a.dataset.phones.split(',');
+    const body = encodeURIComponent(a.dataset.body);
+    a.href = apple ? `sms://open?addresses=${nums.join(',')}&body=${body}`
+      : `sms:${nums.join(samsung ? ';' : ',')}?body=${body}`;
+    a.addEventListener('click', () => {
+      fetch(`/admin/quiz/${a.dataset.quiz}/manual-sent`, { method: 'POST', credentials: 'same-origin', keepalive: true, body: new URLSearchParams({ toks: a.dataset.toks }) }).catch(() => {});
+      a.dataset.toks.split(',').forEach((t) => {
+        const st = document.querySelector(`#r-${t} .st .pill`);
+        if (st && /Not sent/.test(st.textContent)) st.textContent = 'Texted by you';
+      });
+      document.querySelectorAll(`a.groupsms[data-toks="${a.dataset.toks}"]`).forEach((x) => x.classList.add('done'));
+    });
+  });
 })();

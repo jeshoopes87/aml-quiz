@@ -254,3 +254,16 @@ dialog.confirm .btns { display:flex; gap:10px; justify-content:flex-end; }
 dialog.confirm .dangerbtn { background:var(--bad); border-color:var(--bad); color:#fff; }
 .refresh-banner { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:50; background:var(--navy); color:#fff; border:0; border-radius:99px; padding:14px 22px; font-weight:700; box-shadow:0 10px 30px rgba(11,37,69,.35); max-width:calc(100% - 32px); }
 .review-wrap { max-width:720px; margin:0 auto; }
+
+/* ---- update 8 ---- */
+.readybox { background:var(--ok-bg); border:2px solid var(--ok); color:#0d5a37; border-radius:12px; padding:14px 16px; margin:18px 0 6px; scroll-margin-top:16px; line-height:1.5; animation:readypulse 1.6s ease-out 2; }
+.readybox .muted { color:#2d6b4f; }
+@keyframes readypulse { 0% { box-shadow:0 0 0 0 rgba(19,122,75,.45); } 100% { box-shadow:0 0 0 14px rgba(19,122,75,0); } }
+.bulkbar { margin:12px 0; display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; }
+.bulkbar .muted { flex-basis:100%; margin:4px 0 0; font-size:.88em; }
+a.groupsms.done { background:var(--ok); border-color:var(--ok); }
+a.groupsms.done::after { content:" ✓"; }
+.sharebox { background:#f5f8fc; border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:14px; }
+.sharebox code { word-break:break-all; white-space:normal; display:inline-block; max-width:100%; }
+.sharebox p { margin:6px 0 0; }
+.share-card { margin-top:16px; }

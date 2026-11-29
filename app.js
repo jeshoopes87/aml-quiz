@@ -27,6 +27,14 @@ const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(
 // Public address used to build quiz links. Uses BASE_URL if set, else the address the admin is using.
 const baseUrl = (req) => (process.env.BASE_URL || process.env.URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
 const quizLink = (req, tok) => `${baseUrl(req)}/q/${tok}`;
+const shareLink = (req, tok) => `${baseUrl(req)}/s/${tok}`;
+// The message for a group text: everyone gets the same shared link, so there's no first name to fill in.
+const groupMsg = (tpl, link) => {
+  let t = String(tpl || DEFAULT_MSG).replace(/\s*\{(first|name)\}/g, '');
+  if (!t.includes('{link}')) t += ' {link}';
+  return t.replace(/\{link\}/g, link);
+};
+const GROUP_TEXT_SIZE = 20; // people per group text; phones and carriers limit group texts to roughly 20–30 people
 const fillMsg = (tpl, a, link) => {
   let t = String(tpl || DEFAULT_MSG);
   if (!t.includes('{link}')) t += ' {link}';
@@ -418,6 +426,27 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
   const remindable = rows.filter((r) => !r.completed && r.sent_at).length;
   const failed = rows.filter((r) => r.send_status === 'failed').length;
   const N = total(quiz);
+  const share = shareLink(req, await store.shareToken(quiz.id, () => token(12)));
+  // "Text everyone": Twilio sends them all; until then, group texts from your own phone, 20 people at a time.
+  const notDone = rows.filter((r) => !r.completed);
+  const bulkBar = () => {
+    if (!notDone.length) return '';
+    if (smsEnabled) {
+      const which = unsent ? 'unsent' : 'remind';
+      const n = unsent || remindable;
+      return n ? `<form method="post" action="/admin/quiz/${quiz.id}/send?which=${which}" class="bulkbar" data-confirm="Text ${n} people now?"><button>📨 Text everyone ${which === 'unsent' ? 'not texted yet' : 'who hasn\'t finished'} (${n})</button></form>` : '';
+    }
+    const body = groupMsg(quiz.sms_message, share);
+    const batches = [];
+    for (let i = 0; i < notDone.length; i += GROUP_TEXT_SIZE) batches.push(notDone.slice(i, i + GROUP_TEXT_SIZE));
+    return `<div class="bulkbar">
+      ${batches.map((b, k) => `<a class="btn groupsms" href="sms:${esc(b.map((r) => r.phone).join(','))}?&body=${encodeURIComponent(body)}"
+        data-phones="${esc(b.map((r) => r.phone).join(','))}" data-body="${esc(body)}" data-toks="${b.map((r) => r.id).join(',')}" data-quiz="${quiz.id}">📨 ${batches.length === 1
+          ? `Text everyone who hasn't finished (${b.length})`
+          : `Group text ${k + 1} of ${batches.length}: ${esc(b[0].name.split(' ')[0])} to ${esc(b[b.length - 1].name.split(' ')[0])} (${b.length})`}</a>`).join('')}
+      <p class="muted">Opens one group text${batches.length > 1 ? ' per button' : ''} in your Messages app with the shared quiz link. Each person opens it and enters their phone number to get their own quiz. ${batches.length > 1 ? `Phones handle about ${GROUP_TEXT_SIZE} people per group text, so the list is split. ` : ''}Everyone in a group text can see the others' numbers and replies go to the whole group. To avoid that, use the <b>Text</b> button next to each name instead.</p>
+    </div>`;
+  };
   const perQ = (quiz.questions || []).map((q, i) => ({
     q, counts: KEYS.map((_, j) => done.filter((r) => r.answers[i] === j).length),
     pct: done.length ? Math.round((100 * done.filter((r) => r.answers[i] === q.correct).length) / done.length) : null,
@@ -453,8 +482,6 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
       <a class="btn ghost" href="/q/preview/${quiz.id}" target="_blank">Preview</a>
       ${deleteForm(quiz, '/admin/results', true)}</span></div>
     <p class="muted">Sent ${fmtDate(quiz.created_at)}.${quiz.source_id ? ` To change the questions for next time, edit the <a href="/admin/quiz/${quiz.source_id}/edit">saved quiz</a> under Admin.` : ''}</p>
-    ${req.query.msg === 'sent' ? `<p class="okbox">Quiz links created. ${smsEnabled ? 'Texts are on their way.' : 'Tap <b>Text</b> next to each name below to send it.'}</p>` : ''}
-    ${req.query.msg === 'retake' ? `<p class="okbox">Retake created with the answer choices shuffled. ${smsEnabled ? 'Texts are on their way.' : 'Tap <b>Text</b> next to each name below to send it.'}</p>` : ''}
 
     <div class="stats">
       <div><b>${rows.filter((r) => r.sent_at).length}</b>texted</div>
@@ -465,6 +492,9 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
 
     <div class="card">
       <h2>Send</h2>
+      <div class="sharebox"><b>Shared link for this quiz:</b> <code>${esc(share)}</code>
+        <button type="button" class="mini" data-copy="${esc(share)}">Copy link</button>
+        <p class="muted">Anyone on this quiz's list can open it and enter their phone number to get their own quiz. People not on the list can't get in, and anyone who already finished sees their results.</p></div>
       <form method="post" action="/admin/quiz/${quiz.id}/message">
         <label>Text message (<code>{link}</code> becomes each person's own link, <code>{first}</code> their first name)
           <textarea name="message" rows="2" maxlength="300">${esc(quiz.sms_message || DEFAULT_MSG)}</textarea></label>
@@ -479,10 +509,16 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
       : `<p class="muted">To text from your own phone: open this page on your phone and tap <b>Text</b> next to a name. Your Messages app opens with the number and message filled in. Or tap <b>Copy link</b> and paste it anywhere. Either one marks the person as texted.</p>`}
     </div>
 
-    <div class="row"><h2>People</h2><a class="btn ghost" href="/admin/quiz/${quiz.id}/export.csv">Download CSV</a></div>
+    ${['sent', 'retake'].includes(req.query.msg) ? `<div class="readybox" id="ready">
+      <b>✓ ${req.query.msg === 'retake' ? 'Retake links' : 'Links'} ready${unsent ? ` for ${unsent} ${unsent === 1 ? 'person' : 'people'}` : ''}.</b>
+      ${smsEnabled ? 'Texts are on their way.' : 'Tap <b>Text</b> next to each person to send it. Your Messages app opens with their personal link already filled in. Or tap <b>Copy link</b> to paste it anywhere.'}
+      ${req.query.msg === 'retake' ? '<br><span class="muted">The answer choices are shuffled for this retake.</span>' : ''}
+    </div>` : ''}
+    <div class="row" id="peoplehead"><h2>People</h2><a class="btn ghost" href="/admin/quiz/${quiz.id}/export.csv">Download CSV</a></div>
     <p class="filters">Show:
       ${[['all', 'All'], ['done', 'Completed'], ['passed', `Passed (${passed})`], ['failedq', `Failed (${done.length - passed})`], ['notdone', 'Not completed'], ['notsent', 'Not texted yet'], ...(smsEnabled ? [['failed', 'Text failed']] : [])].map(([k, l]) =>
         `<a href="?show=${k}" class="${filter === k ? 'on' : ''}">${l}</a>`).join('')}</p>
+    ${bulkBar()}
     <input type="search" class="search" data-search="people" placeholder="Search by name, phone number or group" aria-label="Search people">
     <table class="results" id="people">
       <tr><th>Name</th><th>Phone</th><th>Status</th><th>Wrong answers</th><th>Completed</th><th></th></tr>
@@ -492,6 +528,7 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
         <td>${actions(r)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nobody here yet.</td></tr>'}
     </table>
     <p class="muted none" hidden>No one matches that search.</p>
+    ${shown.length > 8 ? bulkBar() : ''}
 
     <h2>How each question went</h2>
     <p class="muted">${done.length ? `Each question as employees saw it. The correct answer is green. Wrong answers people picked are red, with how many picked them.` : 'Shows here once people finish the quiz.'}</p>
@@ -574,7 +611,7 @@ app.post('/admin/quiz/:id/retake', h(async (req, res) => {
   const id = await store.createQuiz({ kind: 'sent', source_id: quiz.source_id, label: 'Retake', title, intro: quiz.intro, pass_score: quiz.pass_score, sms_message: quiz.sms_message, questions: quiz.questions.map(shuffleChoices) });
   await store.createAssignments(id, failedRows.map((r) => ({ phone: r.phone, name: r.name })), () => token());
   if (smsEnabled) return res.send(continuePage(`/admin/quiz/${id}/send?which=unsent`, 'Starting to send texts…'));
-  res.redirect(`/admin/quiz/${id}?msg=retake`);
+  res.redirect(`/admin/quiz/${id}?msg=retake#ready`);
 }));
 
 // Creates personal links for the chosen employees who don't have one for this quiz yet (and texts them if Twilio is on).
@@ -587,7 +624,7 @@ app.post('/admin/quiz/:id/links', h(async (req, res) => {
   if (!people.length) return res.redirect(`/admin/quiz/${quiz.id}`);
   await store.createAssignments(quiz.id, people, () => token());
   if (smsEnabled) return res.send(continuePage(`/admin/quiz/${quiz.id}/send?which=unsent`, 'Starting to send texts…'));
-  res.redirect(`/admin/quiz/${quiz.id}?msg=sent`);
+  res.redirect(`/admin/quiz/${quiz.id}?msg=sent#ready`);
 }));
 
 /* ---------------- sending a saved quiz ---------------- */
@@ -652,7 +689,7 @@ app.post('/admin/saved/:id/send', h(async (req, res) => {
   const id = await store.createQuiz({ kind: 'sent', source_id: quiz.id, title: quiz.title, intro: quiz.intro, pass_score: quiz.pass_score, sms_message, questions: quiz.questions });
   await store.createAssignments(id, people, () => token());
   if (smsEnabled) return res.send(continuePage(`/admin/quiz/${id}/send?which=unsent`, 'Starting to send texts…'));
-  res.redirect(`/admin/quiz/${id}?msg=sent`);
+  res.redirect(`/admin/quiz/${id}?msg=sent#ready`);
 }));
 
 // Hosting functions have short time limits, so texts go out in batches of 50; the page keeps going on its own.
@@ -678,6 +715,10 @@ app.post('/admin/quiz/:id/send', h(async (req, res) => {
 }));
 
 // Called from the page when the admin taps "Text" or "Copy link".
+app.post('/admin/quiz/:id/manual-sent', h(async (req, res) => {
+  await store.markManualSent(req.params.id, String(req.body.toks || '').split(',').filter((t) => validToken(t)).slice(0, 500));
+  res.sendStatus(204);
+}));
 app.post('/admin/a/:token/manual-sent', h(async (req, res) => {
   const a = await store.getAssignment(req.params.token);
   if (!a) return res.sendStatus(404);
@@ -1085,6 +1126,43 @@ function donePage(quiz, a, justNow) {
     <p class="muted">${esc(quiz.title)} · Your results are below so you know what to study. You can open this link again any time to see them.</p></div>
     <div class="review-wrap">${answerReview(quiz, a.answers, true)}</div>`);
 }
+
+/* shared link: one link per sent quiz; the employee enters their phone number */
+const shareTries = new Map();
+const sharePage = (quiz, tok, err, phone = '') => layout(quiz.title, `
+  <div class="quiz-hero"><h1>${esc(quiz.title)}</h1><p>${total(quiz)} questions · then sign to confirm</p></div>
+  <div class="card narrow share-card">
+    <h2>Enter your mobile number</h2>
+    <p>This finds your own copy of the quiz.</p>
+    ${err ? `<p class="err">${err}</p>` : ''}
+    <form method="post" action="/s/${esc(tok)}">
+      <label>Mobile phone number <input name="phone" required inputmode="tel" autocomplete="tel" maxlength="20" value="${esc(phone)}" placeholder="(555) 123-4567" autofocus></label>
+      <button>Start my quiz</button>
+    </form>
+  </div>`);
+app.get('/s/:tok', h(async (req, res) => {
+  if (!validToken(req.params.tok)) return notFound(res);
+  const quiz = await store.getQuizByShare(req.params.tok);
+  if (!quiz) return notFound(res);
+  res.send(sharePage(quiz, req.params.tok));
+}));
+app.post('/s/:tok', h(async (req, res) => {
+  if (!validToken(req.params.tok)) return notFound(res);
+  const quiz = await store.getQuizByShare(req.params.tok);
+  if (!quiz) return notFound(res);
+  const t = shareTries.get(req.ip) || { n: 0, t: Date.now() };
+  if (Date.now() - t.t > 15 * 60 * 1000) { t.n = 0; t.t = Date.now(); }
+  if (t.n >= 20) return res.status(429).send(sharePage(quiz, req.params.tok, 'Too many tries. Please wait 15 minutes, or ask your supervisor for your personal link.'));
+  const phone = normalizePhone(req.body.phone);
+  const a = phone && await store.getAssignmentByPhone(quiz.id, phone);
+  if (!a) {
+    t.n++; shareTries.set(req.ip, t);
+    return res.send(sharePage(quiz, req.params.tok, phone
+      ? 'That number isn\'t on the list for this quiz. Check the number, or ask your supervisor.'
+      : 'Please enter a valid 10-digit mobile number.', String(req.body.phone || '').slice(0, 20)));
+  }
+  res.redirect(303, `/q/${a.id}`);
+}));
 
 app.get('/q/:token', h(async (req, res) => {
   if (!validToken(req.params.token)) return notFound(res);

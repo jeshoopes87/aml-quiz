@@ -7,7 +7,7 @@ const esc = (s) =>
 const SHIELD = '<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="currentColor" opacity=".18"/><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m8.5 12 2.4 2.4 4.6-4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // Bump with every update. Open admin pages compare it with /version and offer a refresh when it changes.
-const APP_VERSION = '7';
+const APP_VERSION = '8';
 
 function layout(title, body, { admin = false } = {}) {
   const org = esc(process.env.ORG_NAME || 'Training Quiz');

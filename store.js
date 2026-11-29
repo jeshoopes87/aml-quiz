@@ -61,6 +61,9 @@ ALTER TABLE amlquiz.assignments DROP CONSTRAINT IF EXISTS assignments_phone_fkey
 ALTER TABLE amlquiz.quizzes ADD COLUMN IF NOT EXISTS kind text;
 ALTER TABLE amlquiz.quizzes ADD COLUMN IF NOT EXISTS source_id bigint REFERENCES amlquiz.quizzes(id) ON DELETE SET NULL;
 ALTER TABLE amlquiz.quizzes ADD COLUMN IF NOT EXISTS label text;
+-- Update 8: one shared link per sent quiz (employees enter their phone number to get their own quiz).
+ALTER TABLE amlquiz.quizzes ADD COLUMN IF NOT EXISTS share_token text;
+CREATE UNIQUE INDEX IF NOT EXISTS quizzes_share_token ON amlquiz.quizzes (share_token);
 CREATE TABLE IF NOT EXISTS amlquiz.groups (
   id bigserial PRIMARY KEY,
   name text NOT NULL,
@@ -142,6 +145,22 @@ module.exports = {
     const cols = Object.keys(d);
     const vals = cols.map((c) => (c === 'questions' ? JSON.stringify(d[c]) : d[c]));
     await q(`UPDATE amlquiz.quizzes SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...vals]);
+  },
+  // The quiz's shared-link code, created the first time it's needed.
+  async shareToken(id, makeToken) {
+    await q('UPDATE amlquiz.quizzes SET share_token = $2 WHERE id = $1 AND share_token IS NULL', [id, makeToken()]);
+    return (await one('SELECT share_token FROM amlquiz.quizzes WHERE id = $1', [id])).share_token;
+  },
+  async getQuizByShare(tok) {
+    return str(await one("SELECT * FROM amlquiz.quizzes WHERE share_token = $1 AND kind = 'sent'", [String(tok)]));
+  },
+  async getAssignmentByPhone(quizId, phone) {
+    return str(await one('SELECT * FROM amlquiz.assignments WHERE quiz_id = $1 AND phone = $2', [quizId, phone]));
+  },
+  // Marks people as texted from your own phone (skips anyone already marked).
+  async markManualSent(quizId, tokens) {
+    await q(`UPDATE amlquiz.assignments SET send_status = 'manual', sent_at = now(), texts = texts + 1
+      WHERE quiz_id = $1 AND id = ANY($2::text[]) AND NOT completed AND sent_at IS NULL`, [quizId, tokens]);
   },
   async deleteQuiz(id) {
     await q('DELETE FROM amlquiz.quizzes WHERE id = $1', [id]);
