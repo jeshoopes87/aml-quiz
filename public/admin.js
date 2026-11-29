@@ -39,13 +39,13 @@ document.querySelectorAll('input[data-search]').forEach((box) => {
   });
 });
 
-// "Who should get it?" chooser on the quiz page.
-(function () {
-  const form = document.getElementById('whoform');
+// "Who should get it?" chooser on the quiz page, and the same for the retake card.
+function picker(formId, boxId, countId, field, attr) {
+  const form = document.getElementById(formId);
   if (!form) return;
-  const box = document.getElementById('pickbox');
-  const count = document.getElementById('pickcount');
-  const boxes = () => [...form.querySelectorAll('input[name=phones]')];
+  const box = document.getElementById(boxId);
+  const count = document.getElementById(countId);
+  const boxes = () => [...form.querySelectorAll(`input[name=${field}]`)];
   const update = () => { count.textContent = boxes().filter((b) => b.checked).length; };
   form.addEventListener('change', (e) => {
     if (e.target.name === 'who') box.hidden = e.target.value !== 'pick';
@@ -53,16 +53,18 @@ document.querySelectorAll('input[data-search]').forEach((box) => {
     update();
   });
   form.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-pick]');
+    const b = e.target.closest(`[${attr}]`);
     if (!b) return;
-    boxes().forEach((c) => { if (!c.closest('tr').hidden) c.checked = b.dataset.pick === 'all'; });
+    boxes().forEach((c) => { if (!c.closest('tr').hidden) c.checked = b.getAttribute(attr) === 'all'; });
     update();
   });
   form.addEventListener('submit', (e) => {
     const who = form.querySelector('input[name=who]:checked').value;
     if (who === 'pick' && !boxes().some((b) => b.checked)) { e.preventDefault(); alert('Tick at least one person.'); }
   });
-})();
+}
+picker('whoform', 'pickbox', 'pickcount', 'phones', 'data-pick');
+picker('retakeform', 'retakebox', 'retakecount', 'ids', 'data-rpick');
 
 // Employees page: change someone's group by typing in the Group box.
 document.querySelectorAll('input[data-group-phone]').forEach((input) => {

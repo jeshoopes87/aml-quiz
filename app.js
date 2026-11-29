@@ -91,12 +91,20 @@ app.get('/admin', h(async (req, res) => {
     ${smsEnabled ? '' : '<p class="warn"><b>Text-it-yourself mode:</b> automatic texting (Twilio) isn\'t connected, so each quiz page gives you a <b>Copy link</b> and <b>Text</b> button per employee to send from your own phone.</p>'}
     <div class="row"><h1>Quizzes</h1><span><a class="btn ghost" href="/admin/quiz/import">Import quizzes</a> <a class="btn ghost" href="/admin/quiz/new#fromfile">Upload a quiz file</a> <a class="btn ghost" href="/admin/employees?open=bulk#bulk">Bulk upload employees</a> <a class="btn" href="/admin/quiz/new">+ New quiz</a></span></div>
     <p class="muted">${empCount} employees on file. <a href="/admin/employees">Manage employees</a></p>
-    ${quizzes.length ? `<table><tr><th>Quiz</th><th>Links</th><th>Completed</th><th></th></tr>
+    ${quizzes.length ? `<table class="quizlist"><tr><th>Quiz</th><th>Links</th><th>Completed</th><th></th></tr>
       ${quizzes.map((q, i) => `<tr><td><a href="/admin/quiz/${q.id}">${esc(q.title)}</a></td>
         <td>${counts[i].assigned}</td><td>${counts[i].done} of ${counts[i].assigned}</td>
-        <td><a href="/admin/quiz/${q.id}">Results</a></td></tr>`).join('')}</table>`
+        <td class="acts"><a href="/admin/quiz/${q.id}">Results</a> · <a href="/admin/quiz/${q.id}/edit">Edit</a> · ${deleteForm(q, counts[i].done, true)}</td></tr>`).join('')}</table>`
       : '<p>No quizzes yet. Create one to get started.</p>'}`, { admin: true }));
 }));
+
+// Delete button with a confirm step; quizzes with results need DELETE typed.
+function deleteForm(q, done, small) {
+  const ask = done
+    ? `return prompt(${esc(JSON.stringify(`"${q.title}" has ${done} completed result${done === 1 ? '' : 's'} with signatures. Deleting removes them for good. Type DELETE to confirm.`))}) === 'DELETE'`
+    : `return confirm(${esc(JSON.stringify(`Delete "${q.title}"? No one has completed it yet. This can't be undone.`))})`;
+  return `<form method="post" action="/admin/quiz/${q.id}/delete" onsubmit="${ask}" class="${small ? 'inline-form' : ''}"><button class="${small ? 'link danger-link' : 'danger'}">Delete${small ? '' : ' quiz'}</button></form>`;
+}
 
 const KEYS = ['a', 'b', 'c', 'd'];
 const MAX_QUESTIONS = 100;
@@ -117,7 +125,7 @@ function questionBlock(q, i, locked) {
     </fieldset>`;
 }
 
-function quizForm(quiz, action, locked) {
+function quizForm(quiz, action, locked, note) {
   const have = quiz.questions || [];
   const blank = { text: '', a: '', b: '', c: '', d: '', correct: -1 };
   const slots = locked ? have : [...have, ...Array.from({ length: Math.max(have.length ? 2 : 10 - have.length, 0) }, () => blank)];
@@ -132,8 +140,8 @@ function quizForm(quiz, action, locked) {
         <input type="number" name="pass_score" min="0" max="${MAX_QUESTIONS}" value="${quiz.pass_score ?? 8}"></label>
       <p class="muted">${quiz.questions ? `This quiz has ${total(quiz)} questions, so the most it can be is ${n}.` : 'If this is higher than the number of questions, it\'s lowered to match.'}</p>
     </div>
-    ${locked ? '<p class="warn">Employees have already submitted this quiz, so questions are locked to keep results consistent. You can still change the title, instructions and passing score.</p>'
-      : '<p class="muted">Blank questions are skipped. Each question needs at least two answers (C and D are optional) and a correct answer marked.</p>'}
+    ${note || ''}
+    <p class="muted">Blank questions are skipped. Each question needs at least two answers (C and D are optional) and a correct answer marked.</p>
     <div id="qlist">${slots.map((q, i) => questionBlock(q, i, locked)).join('')}</div>
     ${locked ? '' : `<button type="button" class="ghost" id="addq">+ Add another question</button>
     <template id="qtpl">${questionBlock(blank, '__I__', false)}</template>`}
@@ -234,18 +242,51 @@ app.get('/admin/quiz/:id/quiz.json', h(async (req, res) => {
   res.json(out);
 }));
 
-app.get('/admin/quiz/new', (req, res) => {
+app.get('/admin/quiz/new', h(async (req, res) => {
+  const quizzes = await store.listQuizzes();
+  const from = req.query.from ? await store.getQuiz(req.query.from) : null;
+  const start = from ? { ...from, title: `${from.title} (copy)`.slice(0, 120) } : {};
   res.send(layout('New quiz', `<h1>New quiz</h1>
-    <div class="card" id="fromfile">
-      <h2>Start from a file (optional)</h2>
-      <p class="muted">Pick a quiz you already have: a PDF, a Word file (.docx), or a photo of a paper quiz. The questions and choices are filled in below for you to check. Then pick the correct answer for each one and save. The file is read on this device; nothing is uploaded or paid for.</p>
-      <input type="file" id="quizfile" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,image/*">
-      <p id="filestatus" hidden></p>
+    <div class="start-grid">
+      <div class="card start ${from ? '' : 'on'}" id="typeit">
+        <h2>✏️ Type it in</h2>
+        <p class="muted">Fill in the questions below.</p>
+        ${from ? '<a class="btn ghost" href="/admin/quiz/new">Start blank</a>' : ''}
+      </div>
+      <div class="card start" id="fromfile">
+        <h2>📄 Upload a quiz file</h2>
+        <p class="muted">A PDF, Word file (.docx) or photo of a paper quiz. The title, questions and choices are filled in below for you to check.</p>
+        <label class="btn filebtn">Choose a file…
+          <input type="file" id="quizfile" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,image/*"
+            onchange="var s=document.getElementById('filestatus');s.hidden=false;s.className='working';s.textContent='Reading your file…';">
+        </label>
+      </div>
+      <div class="card start ${from ? 'on' : ''}" id="fromquiz">
+        <h2>📋 Start from an existing quiz</h2>
+        <p class="muted">Copies its questions and answers into a new quiz you can change. The original isn't touched.</p>
+        <form method="get" action="/admin/quiz/new" class="inline">
+          <select name="from" required aria-label="Existing quiz">
+            <option value="">Pick a quiz…</option>
+            ${quizzes.map((q) => `<option value="${q.id}" ${from && from.id === q.id ? 'selected' : ''}>${esc(q.title)}</option>`).join('')}
+          </select>
+          <button class="ghost">Use this quiz</button>
+        </form>
+      </div>
     </div>
-    <p class="muted">Or type it in: multiple-choice questions with up to 4 answers each. Add as many questions as you need.</p>
-    ${quizForm({}, '/admin/quiz', false)}
-    <script src="/quiz-from-file.js"></script>`, { admin: true }));
-});
+    <p id="filestatus" hidden></p>
+    ${from ? `<p class="okbox">Copied <b>${esc(from.title)}</b> (${total(from)} questions). Change anything you like, then save.</p>` : ''}
+    ${quizForm(start, '/admin/quiz', false)}
+    <script src="/quiz-from-file.js"></script>
+    <script>
+      // If the file reader script didn't load, say so instead of doing nothing.
+      document.getElementById('quizfile').addEventListener('change', function () {
+        if (window.QuizFromFile) return;
+        var s = document.getElementById('filestatus');
+        s.hidden = false; s.className = 'err';
+        s.textContent = 'The file reader didn\\'t load, so the file can\\'t be read. Make sure public/quiz-from-file.js is uploaded to GitHub, then refresh this page.';
+      });
+    </script>`, { admin: true }));
+}));
 
 // Reads the questions from the form. Blank questions are skipped; blank answers are dropped and the rest re-lettered.
 // Returns { questions } or { error }.
@@ -279,7 +320,7 @@ app.post('/admin/quiz', h(async (req, res) => {
   const { questions, error } = readQuestions(req.body);
   if (!req.body.title) return formError(res, 'Add a quiz title.');
   if (error) return formError(res, error);
-  const id = await store.createQuiz({ title: req.body.title.trim(), intro: (req.body.intro || '').trim(), pass_score: passScore(req.body.pass_score, questions.length), sms_message: DEFAULT_MSG, questions });
+  const id = await store.createQuiz({ title: req.body.title.trim().slice(0, 120), intro: (req.body.intro || '').trim(), pass_score: passScore(req.body.pass_score, questions.length), sms_message: DEFAULT_MSG, questions });
   res.redirect(`/admin/quiz/${id}`);
 }));
 
@@ -288,23 +329,38 @@ const hasSubmissions = async (id) => (await store.quizCounts(id)).done > 0;
 app.get('/admin/quiz/:id/edit', h(async (req, res) => {
   const quiz = await store.getQuiz(req.params.id);
   if (!quiz) return res.sendStatus(404);
-  res.send(layout('Edit quiz', `<h1>Edit quiz</h1>${quizForm(quiz, `/admin/quiz/${quiz.id}/edit`, await hasSubmissions(quiz.id))}`, { admin: true }));
+  const done = (await store.quizCounts(quiz.id)).done;
+  const note = done ? `<div class="warn"><b>${done} ${done === 1 ? 'person has' : 'people have'} already taken this quiz.</b> You can still change anything.
+    If you change the questions or answers, saving creates a <b>new version</b> of the quiz with your changes, ready to send. This version and its results stay exactly as they are, so earlier results are still graded against the questions those people answered.
+    Changing only the title, instructions or passing score updates this quiz in place.</div>` : '';
+  res.send(layout('Edit quiz', `<h1>Edit quiz</h1>${quizForm(quiz, `/admin/quiz/${quiz.id}/edit`, false, note)}`, { admin: true }));
 }));
+
+// "Title (v2)", "Title (v3)", … based on the quizzes that already exist.
+async function nextVersionTitle(title) {
+  const base = title.replace(/\s*\(v\d+\)$/i, '').trim();
+  const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:\\s*\\(v(\\d+)\\))?$', 'i');
+  let max = 1;
+  for (const q of await store.listQuizzes()) { const m = q.title.match(re); if (m) max = Math.max(max, Number(m[1] || 1)); }
+  return `${base} (v${max + 1})`.slice(0, 120);
+}
+const sameQuestions = (a, b) => JSON.stringify((a || []).map((q) => [q.text, q.a, q.b, q.c, q.d, q.correct])) === JSON.stringify((b || []).map((q) => [q.text, q.a, q.b, q.c, q.d, q.correct]));
 
 app.post('/admin/quiz/:id/edit', h(async (req, res) => {
   const quiz = await store.getQuiz(req.params.id);
   if (!quiz || !req.body.title) return res.sendStatus(400);
-  const data = { title: req.body.title.trim(), intro: (req.body.intro || '').trim() };
-  let n = total(quiz);
-  if (!(await hasSubmissions(quiz.id))) {
-    const { questions, error } = readQuestions(req.body);
-    if (error) return formError(res, error);
-    data.questions = questions;
-    n = questions.length;
+  const { questions, error } = readQuestions(req.body);
+  if (error) return formError(res, error);
+  const data = { title: req.body.title.trim().slice(0, 120), intro: (req.body.intro || '').trim(), pass_score: passScore(req.body.pass_score, questions.length) };
+  if ((await hasSubmissions(quiz.id)) && !sameQuestions(quiz.questions, questions)) {
+    // People already answered the old questions: keep that quiz as it is and save the changes as a new version.
+    const title = data.title === quiz.title ? await nextVersionTitle(quiz.title) : data.title;
+    const id = await store.createQuiz({ ...data, title, sms_message: quiz.sms_message, questions });
+    return res.redirect(`/admin/quiz/${id}?msg=newversion&from=${quiz.id}`);
   }
-  data.pass_score = passScore(req.body.pass_score, n);
+  data.questions = questions;
   await store.updateQuiz(quiz.id, data);
-  res.redirect(`/admin/quiz/${quiz.id}`);
+  res.redirect(`/admin/quiz/${quiz.id}?msg=saved`);
 }));
 
 app.post('/admin/quiz/:id/delete', h(async (req, res) => {
@@ -320,7 +376,7 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
   rows.sort((a, b) => (a.completed === b.completed ? a.name.localeCompare(b.name) : a.completed ? -1 : 1));
   const filter = req.query.show || 'all';
   const shown = rows.filter((r) =>
-    filter === 'done' ? r.completed : filter === 'notdone' ? !r.completed : filter === 'notsent' ? !r.completed && !r.sent_at : filter === 'failed' ? r.send_status === 'failed' : true);
+    filter === 'done' ? r.completed : filter === 'passed' ? r.completed && r.score >= quiz.pass_score : filter === 'failedq' ? r.completed && r.score < quiz.pass_score : filter === 'notdone' ? !r.completed : filter === 'notsent' ? !r.completed && !r.sent_at : filter === 'failed' ? r.send_status === 'failed' : true);
   const done = rows.filter((r) => r.completed);
   const passed = done.filter((r) => r.score >= quiz.pass_score).length;
   const avg = done.length ? (done.reduce((s, r) => s + r.score, 0) / done.length).toFixed(1) : '–';
@@ -365,7 +421,11 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
       <span><a class="btn ghost" href="#again">Send again as a new round</a>
       <a class="btn ghost" href="/admin/quiz/${quiz.id}/edit">Edit quiz</a>
       <a class="btn ghost" href="/admin/quiz/${quiz.id}/quiz.json" title="Save the questions as a file you can import again later">Save as file</a>
-      <a class="btn ghost" href="/q/preview/${quiz.id}" target="_blank">Preview</a></span></div>
+      <a class="btn ghost" href="/q/preview/${quiz.id}" target="_blank">Preview</a>
+      ${deleteForm(quiz, done.length, true)}</span></div>
+    ${req.query.msg === 'newversion' ? `<p class="okbox">Saved as a new version because people had already taken the earlier one. The <a href="/admin/quiz/${esc(req.query.from || '')}">earlier version</a> keeps its results. This version is ready to send.</p>` : ''}
+    ${req.query.msg === 'saved' ? '<p class="okbox">Changes saved.</p>' : ''}
+    ${req.query.msg === 'retake' ? `<p class="okbox">Retake created with the answer choices shuffled. ${smsEnabled ? 'Texts are on their way.' : 'Tap <b>Text</b> next to each name below to send it.'}</p>` : ''}
 
     <div class="stats">
       <div><b>${rows.filter((r) => r.sent_at).length}</b>texted</div>
@@ -405,22 +465,47 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
 
     <div class="row"><h2>People</h2><a class="btn ghost" href="/admin/quiz/${quiz.id}/export.csv">Download CSV</a></div>
     <p class="filters">Show:
-      ${[['all', 'All'], ['done', 'Completed'], ['notdone', 'Not completed'], ['notsent', 'Not texted yet'], ...(smsEnabled ? [['failed', 'Text failed']] : [])].map(([k, l]) =>
+      ${[['all', 'All'], ['done', 'Completed'], ['passed', `Passed (${passed})`], ['failedq', `Failed (${done.length - passed})`], ['notdone', 'Not completed'], ['notsent', 'Not texted yet'], ...(smsEnabled ? [['failed', 'Text failed']] : [])].map(([k, l]) =>
         `<a href="?show=${k}" class="${filter === k ? 'on' : ''}">${l}</a>`).join('')}</p>
     <input type="search" class="search" data-search="people" placeholder="Search by name or phone number" aria-label="Search people">
     <table class="results" id="people">
       <tr><th>Name</th><th>Phone</th><th>Status</th><th>Wrong answers</th><th>Completed</th><th></th></tr>
       ${shown.map((r) => `<tr id="r-${r.id}" data-s="${esc((r.name + ' ' + r.phone.replace(/\D/g, '')).toLowerCase())}">
-        <td>${esc(r.name)}</td><td>${esc(fmtPhone(r.phone))}</td><td class="st">${status(r)}</td>
+        <td>${r.completed ? `<a href="/admin/result/${r.id}" title="See ${esc(r.name)}'s answers">${esc(r.name)}</a>` : esc(r.name)}</td><td>${esc(fmtPhone(r.phone))}</td><td class="st">${status(r)}</td>
         <td>${r.completed ? missList(r) : ''}</td><td>${fmtTime(r.completed_at)}</td>
         <td>${actions(r)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nobody here yet.</td></tr>'}
     </table>
     <p class="muted none" hidden>No one matches that search.</p>
 
     <h2>How each question went</h2>
-    <table class="perq"><tr><th>Question</th><th>Correct</th><th>What people picked</th></tr>
-    ${perQ.map(({ q, pct, counts }, i) => `<tr><td>${i + 1}. ${esc(q.text)}</td><td>${pct === null ? '–' : pct + '%'}</td>
-      <td>${pct === null ? '' : opts(q).map((o) => `<span class="${o.j === q.correct ? 'ok' : ''}" title="${esc(o.text)}">${LETTERS[o.j]}: ${counts[o.j]}${o.j === q.correct ? ' ✓' : ''}</span>`).join(' · ')}</td></tr>`).join('')}</table>
+    <p class="muted">${done.length ? `Each question as employees saw it. The correct answer is green. Wrong answers people picked are red, with how many picked them.` : 'Shows here once people finish the quiz.'}</p>
+    <div class="qreview">
+    ${perQ.map(({ q, pct, counts }, i) => `<div class="card qr ${pct !== null && pct < 70 ? 'low' : ''}">
+      <div class="qtext"><span class="qn">${i + 1}</span><span>${esc(q.text)}</span>${pct === null ? '' : `<span class="pct ${pct < 70 ? 'bad' : 'ok'}">${pct}% correct</span>`}</div>
+      ${opts(q).map((o) => {
+        const n = counts[o.j], right = o.j === q.correct, w = done.length ? Math.round((100 * n) / done.length) : 0;
+        return `<div class="qopt ${right ? 'right' : n ? 'missed' : ''}"><span class="L">${LETTERS[o.j]}</span><span class="t">${esc(o.text)}${right ? ' <b>✓ Correct</b>' : ''}</span>
+          ${done.length ? `<span class="n">${n} ${n === 1 ? 'person' : 'people'}</span><span class="bar" style="width:${w}%"></span>` : ''}</div>`;
+      }).join('')}
+    </div>`).join('')}
+    </div>
+
+    ${done.length - passed ? `<div class="card" id="retake">
+      <h2>Retake for people who failed</h2>
+      <p class="muted">Sends the people who failed a new round of this quiz: same questions and correct answers, but the answer choices are shuffled so the right answer is in a different spot (for example A becomes D). This quiz and their first results stay as they are.</p>
+      <form method="post" action="/admin/quiz/${quiz.id}/retake" id="retakeform">
+        <label class="radio"><input type="radio" name="who" value="all" checked> Everyone who failed (${done.length - passed})</label>
+        <label class="radio"><input type="radio" name="who" value="pick"> Pick people</label>
+        <div id="retakebox" hidden>
+          <input type="search" class="search" data-search="retakelist" placeholder="Search by name or phone">
+          <p class="muted"><button type="button" class="link" data-rpick="all">Select all shown</button> · <button type="button" class="link" data-rpick="none">Clear</button> · <span id="retakecount">0</span> selected</p>
+          <div class="picklist-wrap"><table id="retakelist">${done.filter((r) => r.score < quiz.pass_score).map((r) => `<tr data-s="${esc((r.name + ' ' + r.phone.replace(/\D/g, '')).toLowerCase())}">
+            <td><label class="radio"><input type="checkbox" name="ids" value="${r.id}"> ${esc(r.name)}</label></td><td>${esc(fmtPhone(r.phone))}</td><td><span class="pill bad">${r.score}/${N}</span></td></tr>`).join('')}</table></div>
+        </div>
+        <label>Title for the retake <input name="title" required maxlength="120" value="${esc(quiz.title.replace(/\s+–\s+Retake.*$/, ''))} – Retake (${new Date().toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: process.env.TIMEZONE || 'America/New_York' })})"></label>
+        <button>${smsEnabled ? 'Text them the retake' : 'Create retake links'}</button>
+      </form>
+    </div>` : ''}
 
     <div class="card" id="again">
       <h2>Send again as a new round</h2>
@@ -431,8 +516,7 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
       </form>
     </div>
 
-    <form method="post" action="/admin/quiz/${quiz.id}/delete" onsubmit="return confirm('Delete this quiz and ALL of its results and signatures? This cannot be undone.')">
-      <button class="danger">Delete quiz</button></form>
+    <div class="danger-zone">${deleteForm(quiz, done.length)}<span class="muted">Removes this quiz${done.length ? ` and its ${done.length} result${done.length === 1 ? '' : 's'}` : ''} for good.</span></div>
     <script src="/admin.js"></script>`, { admin: true }));
 }));
 
@@ -463,6 +547,35 @@ app.post('/admin/quiz/:id/copy', h(async (req, res) => {
   const title = String(req.body.title || '').trim().slice(0, 120) || `${quiz.title} (copy)`;
   const id = await store.createQuiz({ title, intro: quiz.intro, pass_score: quiz.pass_score, sms_message: quiz.sms_message, questions: quiz.questions });
   res.redirect(`/admin/quiz/${id}`);
+}));
+
+// Shuffle each question's choices so the correct answer moves to a different letter when possible.
+function shuffleChoices(q) {
+  const o = opts(q);
+  const order = o.map((x) => x.j);
+  for (let tries = 0; tries < 20; tries++) {
+    for (let k = order.length - 1; k > 0; k--) { const m = crypto.randomInt(k + 1); [order[k], order[m]] = [order[m], order[k]]; }
+    if (order.indexOf(q.correct) !== q.correct || order.length < 2) break;
+  }
+  const out = { text: q.text, a: '', b: '', c: '', d: '', correct: order.indexOf(q.correct) };
+  order.forEach((j, k) => { out[KEYS[k]] = q[KEYS[j]]; });
+  return out;
+}
+
+app.post('/admin/quiz/:id/retake', h(async (req, res) => {
+  const quiz = await store.getQuiz(req.params.id);
+  if (!quiz) return res.sendStatus(404);
+  let failedRows = (await store.listAssignments(quiz.id)).filter((r) => r.completed && r.score < quiz.pass_score);
+  if (req.body.who === 'pick') {
+    const ids = new Set([].concat(req.body.ids || []));
+    failedRows = failedRows.filter((r) => ids.has(r.id));
+  }
+  if (!failedRows.length) return res.redirect(`/admin/quiz/${quiz.id}#retake`);
+  const title = String(req.body.title || '').trim().slice(0, 120) || `${quiz.title} – Retake`;
+  const id = await store.createQuiz({ title, intro: quiz.intro, pass_score: quiz.pass_score, sms_message: quiz.sms_message, questions: quiz.questions.map(shuffleChoices) });
+  await store.createAssignments(id, failedRows.map((r) => ({ phone: r.phone, name: r.name })), () => token());
+  if (smsEnabled) return res.send(continuePage(`/admin/quiz/${id}/send?which=unsent`, 'Starting to send texts…'));
+  res.redirect(`/admin/quiz/${id}?msg=retake`);
 }));
 
 // Creates personal links for the chosen employees who don't have one for this quiz yet (and texts them if Twilio is on).
@@ -543,12 +656,19 @@ app.get('/admin/result/:token', h(async (req, res) => {
       <p>Score: <b>${r.score}/${total(quiz)}</b> (${r.score >= quiz.pass_score ? 'Passed' : 'Did not pass'}, passing is ${quiz.pass_score})<br>
       Completed: ${fmtTime(r.completed_at)}</p>
     </div>
-    <div class="card">
-      <p><b>${quiz.questions.filter((q, i) => ans[i] !== q.correct).length} wrong</b> out of ${total(quiz)}. Wrong answers are marked in red.</p>
-      ${quiz.questions.map((q, i) => `<div class="qres ${ans[i] === q.correct ? '' : 'wrong'}"><p><b>${i + 1}. ${esc(q.text)}</b></p>
-        <p class="${ans[i] === q.correct ? 'ok' : 'bad'}">${ans[i] === q.correct ? '✓' : '✗'} Picked ${LETTERS[ans[i]]}: ${esc(q[KEYS[ans[i]]])}</p>
-        ${ans[i] === q.correct ? '' : `<p class="ok">Correct answer ${LETTERS[q.correct]}: ${esc(q[KEYS[q.correct]])}</p>`}</div>`).join('')}
-    </div>
+    ${(() => {
+      const missed = quiz.questions.map((q, i) => i).filter((i) => ans[i] !== quiz.questions[i].correct);
+      return `<div class="card ${missed.length ? 'missbox' : ''}">
+      <h2>${missed.length ? `Missed ${missed.length} of ${total(quiz)}` : 'No questions missed'}</h2>
+      ${missed.length ? `<ul class="misses">${missed.map((i) => { const q = quiz.questions[i]; return `<li><a href="#q${i + 1}"><b>Q${i + 1}.</b> ${esc(q.text)}</a><br>
+        <span class="bad">Picked ${LETTERS[ans[i]]}: ${esc(q[KEYS[ans[i]]])}</span> · <span class="ok">Correct ${LETTERS[q.correct]}: ${esc(q[KEYS[q.correct]])}</span></li>`; }).join('')}</ul>` : ''}
+    </div>`;
+    })()}
+    <h2>All answers</h2>
+    ${quiz.questions.map((q, i) => `<div class="card qr ${ans[i] === q.correct ? '' : 'low'}" id="q${i + 1}">
+      <div class="qtext"><span class="qn">${i + 1}</span><span>${esc(q.text)}</span><span class="pct ${ans[i] === q.correct ? 'ok' : 'bad'}">${ans[i] === q.correct ? '✓ Right' : '✗ Missed'}</span></div>
+      ${opts(q).map((o) => `<div class="qopt ${o.j === q.correct ? 'right' : o.j === ans[i] ? 'missed' : ''}"><span class="L">${LETTERS[o.j]}</span><span class="t">${esc(o.text)}${o.j === ans[i] ? ' <b>← Their answer</b>' : ''}${o.j === q.correct && o.j !== ans[i] ? ' <b>✓ Correct</b>' : ''}</span></div>`).join('')}
+    </div>`).join('')}
     <div class="card attest">
       <p>“I, <b>${esc(r.signed_name)}</b>, confirm that I personally completed this quiz.”</p>
       ${r.signature_type === 'drawn'
