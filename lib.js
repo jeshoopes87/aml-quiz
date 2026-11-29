@@ -6,10 +6,13 @@ const esc = (s) =>
 
 const SHIELD = '<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="currentColor" opacity=".18"/><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m8.5 12 2.4 2.4 4.6-4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+// Bump with every update. Open admin pages compare it with /version and offer a refresh when it changes.
+const APP_VERSION = '7';
+
 function layout(title, body, { admin = false } = {}) {
   const org = esc(process.env.ORG_NAME || 'Training Quiz');
   const nav = admin
-    ? `<nav><a href="/admin" data-nav="quiz">Quizzes</a><a href="/admin/employees" data-nav="employees">Employees</a><form method="post" action="/admin/logout"><button class="link">Log out</button></form></nav>`
+    ? `<nav><a href="/admin/results" data-nav="results">Results</a><a href="/admin/saved" data-nav="admin">Admin</a><form method="post" action="/admin/logout"><button class="link">Log out</button></form></nav>`
     : '';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -17,12 +20,13 @@ function layout(title, body, { admin = false } = {}) {
 <title>${esc(title)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/style.css"></head>
+<link rel="stylesheet" href="/style.css?v=${APP_VERSION}"><meta name="app-version" content="${APP_VERSION}"></head>
 <body class="${admin ? 'admin' : 'public'}"><header class="top"><div class="top-in">
 <a class="brand" href="${admin ? '/admin' : '#'}">${SHIELD}<span><b>${org}</b><small>${admin ? 'Compliance Training Admin' : 'Compliance Training'}</small></span></a>${nav}</div></header>
 <main>${body}</main>
 <footer class="foot">${org} · Title 31 / BSA compliance training${admin ? '' : ' · Questions? Ask your supervisor.'}</footer>
-${admin ? `<script>(function(){var p=location.pathname;document.querySelectorAll('[data-nav]').forEach(function(a){if((a.dataset.nav==='employees')===(p.indexOf('/admin/employees')===0))a.classList.add('on')})})()</script>` : ''}
+${admin ? `<script>(function(){var p=location.pathname,adm=/^\\/admin\\/(saved(?!\\/\\d+\\/send)|employees|groups|quiz\\/new|quiz\\/import|quiz\\/\\d+\\/edit)/.test(p)||/[?&]tab=admin/.test(location.search);document.querySelectorAll('[data-nav]').forEach(function(a){if((a.dataset.nav==='admin')===adm)a.classList.add('on')})})()</script>
+<script src="/admin.js?v=${APP_VERSION}"></script>` : ''}
 </body></html>`;
 }
 
@@ -101,4 +105,4 @@ const fmtTime = (t) => (t ? new Date(t).toLocaleString('en-US', { timeZone: proc
 
 const fmtPhone = (p) => { const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(p || ''); return m ? `(${m[1]}) ${m[2]}-${m[3]}` : p; };
 
-module.exports = { fmtPhone, esc, layout, parseCsv, normalizePhone, employeesFromCsv, token, csvCell, fmtTime };
+module.exports = { APP_VERSION, fmtPhone, esc, layout, parseCsv, normalizePhone, employeesFromCsv, token, csvCell, fmtTime };

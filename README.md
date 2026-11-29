@@ -4,18 +4,17 @@ Runs on **Netlify** (the website) and **Supabase** (the database). GitHub holds 
 
 What it does:
 
-- **Quiz builder:** as many multiple-choice questions as you need (2 to 4 answers each). Blank questions are skipped. Set a passing score.
-- **Send again:** **Send again as a new round** copies a quiz so you can send it again later. Earlier results are kept on the original. **New quiz → Start from an existing quiz** does the same from a dropdown.
-- **Edit and rename:** **Edit** works on any quiz. If people have already taken it and you change questions or answers, your changes are saved as a new version (e.g. "Title (v2)") and the original keeps its results. Title, instructions and passing score changes save in place.
-- **Retake for people who failed:** on a quiz's results, send everyone who failed (or the people you tick) a new round with the same questions, with the answer choices shuffled so the right answer moves to a different letter.
-- **Delete quiz:** on the Quizzes list and each quiz page. A quiz with results asks you to type DELETE first.
-- **Employees:** a **Bulk upload employees** button takes an Excel (.xlsx) or CSV list. You can put the whole upload into a group (e.g. Tellers), and optionally replace that group's list so people who left are removed (their past results are kept). **Add one employee** handles new hires one at a time. People are matched by phone number, so re-uploading updates them instead of duplicating. Only name, phone and group are stored; addresses and other columns are ignored.
-- **Upload a quiz file:** on **New quiz**, pick a PDF, Word file (.docx) or a photo of a paper quiz. The questions and choices are filled in for you to check, then you pick the correct answers and save. Scanned pages and photos are read with free text recognition that runs in your browser (Tesseract.js), so there's no subscription. A "Reading your file…" message shows while it works; if the reading tools can't download (some work networks block cdnjs.cloudflare.com or cdn.jsdelivr.net) it says so. Answer keys written in the file ("Answer: C") are picked up automatically; highlighted answers aren't, so you choose those.
-- **Import quizzes:** load ready-made quizzes from a `.json` quiz file (**Import quizzes** on the Quizzes page). **Save as file** on any quiz downloads it in the same format, as a backup or to move it.
-- **Search:** find anyone by name, phone number or group on the employee list and on each quiz's results.
-- **Personal links:** one click creates a private link for every employee. Next to each name there's a **Text** button that opens your phone's Messages app with the number and message filled in, and a **Copy link** button. Either one marks the person as texted.
-- **Employee side:** they answer on their phone, then **sign** (finger-drawn or typed) under "I confirm I personally completed this quiz."
-- **Results:** who's done, scores, **Passed** / **Failed** filters, **which wrong answer each person picked** (click a name to see what they missed), each question shown the way employees saw it with how many picked each answer (wrong picks in red), and the signature with a timestamp. Each result prints or saves as a PDF, and everything downloads as a CSV.
+- **Two tabs.** **Results** (the home page, "Results for sent quizzes") lists every quiz you've sent with who finished, passed and failed, and it's where you send a quiz. **Admin** holds **Saved quizzes**, **Employees** and **Groups**, and that's where all creating, editing, uploading and deleting happens.
+- **Saved quizzes** are your master copies. Build one by typing it, uploading a PDF/Word file/photo, starting from an existing quiz, or importing a `.json` quiz file. Any number of questions with 2 to 4 answers each; the small **×** removes a question. Editing a saved quiz never changes results already collected.
+- **Sending** a saved quiz (to everyone, one or more groups, or picked people) makes a sent copy that collects results on the Results tab. Send the same quiz again any time.
+- **Results:** Passed / Failed / Not completed filters, search, click a name to see what they missed, each question shown as employees saw it with how many picked each answer (wrong picks in red), signatures with timestamps, print/PDF per person, CSV download.
+- **Retake for people who failed:** sends everyone who failed (or the people you tick) a new round with the answer choices shuffled so the right answer moves. It's marked "Retake" on your Results list only.
+- **Employees:** bulk upload from Excel (.xlsx) or CSV, add one at a time, **Edit** name, phone and groups (past results stay with the person). Only name, phone and groups are stored; addresses and other columns are ignored.
+- **Groups:** an employee can be in several groups. Groups show as tags with an **×** to remove, plus **+ Add to another group**. On **Admin → Groups** you can add, rename and delete groups, and add members by ticking employees, adding a new person, or bulk uploading a list into the group.
+- **Employee side:** they answer on their phone and **sign** (drawn or typed). Afterward they see their score and every question, with misses in red and the correct answer, so they know what to study. Reopening their link shows it again.
+- **Texting:** for now, from your own phone with the **Text** / **Copy link** buttons. Twilio can be switched on later with three settings.
+- **Stays current:** if a newer version is published, or an admin page has been sitting in the background, the page refreshes itself (or shows "A new version is available. Tap to refresh" if you were typing).
+- **Deleting** asks "Are you sure you want to delete? All information will be deleted and gone forever." with **Yes** / **Cancel**.
 
 ---
 
@@ -61,15 +60,15 @@ Optional: give it a nicer address under **Domain management** (for example `quiz
 
 ## Trying it out
 
-1. **Employees → Bulk upload**: pick your CSV (or paste rows). Columns named `name` and `phone` work, as do `First Name` / `Last Name` / `Mobile`. Bad rows are listed so you can fix them. Uploading the same number again updates the name instead of making a duplicate. Start with yourself and a couple of coworkers.
-2. **+ New quiz**: enter the 10 questions and mark the right answer for each. Use **Preview** to see what employees see.
-3. On the quiz page, click **Create quiz links**.
+1. **Admin → Employees → Bulk upload**: pick your CSV (or paste rows). Columns named `name` and `phone` work, as do `First Name` / `Last Name` / `Mobile`. Bad rows are listed so you can fix them. Uploading the same number again updates the name instead of making a duplicate. Start with yourself and a couple of coworkers.
+2. **Admin → Saved quizzes → + New quiz**: enter the questions and mark the right answer for each. Use **Preview** to see what employees see.
+3. Click **Send**, choose who gets it, and click **Create their quiz links**.
 4. **Open the quiz page on your phone** (log in there too). Tap **Text** next to a name. Messages opens with their number and the message filled in. Hit send.
-5. Results appear on the quiz page as people finish. Click **View & signature** for anyone's full result.
+5. Results appear on the Results tab as people finish. Click **View & signature** for anyone's full result.
 
 You can edit the text message on the quiz page. `{link}` becomes each person's own link and `{first}` their first name.
 
-Once anyone has submitted, changing questions creates a new version so every result stays graded against the questions that person saw. To send the same quiz again, use **Send again as a new round**, or **Retake for people who failed**. Removing someone from the employee list keeps their past results. **Let them retake** on a result page clears it so the same link works again.
+Each send is its own copy, so editing the saved quiz later never changes results you already have. Removing someone from the employee list keeps their past results. **Let them retake** on a result page clears it so the same link works again.
 
 ---
 

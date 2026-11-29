@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const path = require('path');
 const store = require('./store');
 const { sendSms, smsEnabled } = require('./sms');
-const { fmtPhone, esc, layout, employeesFromCsv, normalizePhone, token, csvCell, fmtTime } = require('./lib');
+const { APP_VERSION, fmtPhone, esc, layout, employeesFromCsv, normalizePhone, token, csvCell, fmtTime } = require('./lib');
 
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const ORG = process.env.ORG_NAME || 'Training Quiz';
@@ -83,27 +83,67 @@ app.post('/admin/logout', (req, res) => {
 
 app.use('/admin', requireAdmin);
 
-/* ---------------- quizzes ---------------- */
-app.get('/admin', h(async (req, res) => {
-  const [quizzes, empCount] = await Promise.all([store.listQuizzes(), store.employeeCount()]);
-  const counts = await Promise.all(quizzes.map((q) => store.quizCounts(q.id)));
-  res.send(layout('Quizzes', `
-    ${smsEnabled ? '' : '<p class="warn"><b>Text-it-yourself mode:</b> automatic texting (Twilio) isn\'t connected, so each quiz page gives you a <b>Copy link</b> and <b>Text</b> button per employee to send from your own phone.</p>'}
-    <div class="row"><h1>Quizzes</h1><span><a class="btn ghost" href="/admin/quiz/import">Import quizzes</a> <a class="btn ghost" href="/admin/quiz/new#fromfile">Upload a quiz file</a> <a class="btn ghost" href="/admin/employees?open=bulk#bulk">Bulk upload employees</a> <a class="btn" href="/admin/quiz/new">+ New quiz</a></span></div>
-    <p class="muted">${empCount} employees on file. <a href="/admin/employees">Manage employees</a></p>
-    ${quizzes.length ? `<table class="quizlist"><tr><th>Quiz</th><th>Links</th><th>Completed</th><th></th></tr>
-      ${quizzes.map((q, i) => `<tr><td><a href="/admin/quiz/${q.id}">${esc(q.title)}</a></td>
-        <td>${counts[i].assigned}</td><td>${counts[i].done} of ${counts[i].assigned}</td>
-        <td class="acts"><a href="/admin/quiz/${q.id}">Results</a> · <a href="/admin/quiz/${q.id}/edit">Edit</a> · ${deleteForm(q, counts[i].done, true)}</td></tr>`).join('')}</table>`
-      : '<p>No quizzes yet. Create one to get started.</p>'}`, { admin: true }));
+/* ---------------- Results tab (sent quizzes) ---------------- */
+const TZ = process.env.TIMEZONE || 'America/New_York';
+const fmtDate = (t) => new Date(t).toLocaleDateString('en-US', { timeZone: TZ, month: 'short', day: 'numeric', year: 'numeric' });
+const textItYourself = smsEnabled ? '' : '<p class="warn"><b>Text-it-yourself mode:</b> automatic texting (Twilio) isn\'t connected, so each sent quiz gives you a <b>Copy link</b> and <b>Text</b> button per employee to send from your own phone.</p>';
+
+app.get('/admin', (req, res) => res.redirect('/admin/results'));
+
+app.get('/admin/results', h(async (req, res) => {
+  const [sent, saved] = await Promise.all([store.listQuizzes('sent'), store.listQuizzes('saved')]);
+  res.send(layout('Results', `
+    ${textItYourself}
+    <h1>Results for sent quizzes</h1>
+    ${req.query.msg === 'deleted' ? '<p class="okbox">Deleted.</p>' : ''}
+    <div class="card sendbar">
+      ${saved.length ? `<form method="get" action="/admin/send" class="inline">
+        <label for="sendpick"><b>Send a quiz</b></label>
+        <select name="quiz" id="sendpick" required><option value="">Pick a saved quiz…</option>
+          ${saved.map((q) => `<option value="${q.id}">${esc(q.title)} (${q.n} questions)</option>`).join('')}</select>
+        <button>Next: choose who gets it</button></form>`
+      : '<p>No saved quizzes yet. Create one under <a href="/admin/saved">Admin → Saved quizzes</a>, then send it from here.</p>'}
+      <p class="muted">Quizzes are created, edited and deleted under <a href="/admin/saved">Admin</a>. Each time you send one, it shows up below with its own results.</p>
+    </div>
+    ${sent.length ? `
+    <input type="search" class="search" data-search="sentlist" placeholder="Search sent quizzes" aria-label="Search sent quizzes">
+    <table class="quizlist" id="sentlist"><tr><th>Quiz</th><th>Sent</th><th>Completed</th><th>Passed</th><th>Failed</th><th></th></tr>
+      ${sent.map((q) => `<tr data-s="${esc(q.title.toLowerCase() + ' ' + (q.label || '').toLowerCase())}">
+        <td><a href="/admin/quiz/${q.id}"><b>${esc(q.title)}</b></a>${q.label ? ` <span class="pill warnp">${esc(q.label)}</span>` : ''}</td>
+        <td>${fmtDate(q.created_at)}<br><span class="muted">${q.assigned} ${q.assigned === 1 ? 'person' : 'people'}</span></td>
+        <td>${q.done} of ${q.assigned}<div class="minibar"><span style="width:${q.assigned ? Math.round((100 * q.done) / q.assigned) : 0}%"></span></div></td>
+        <td>${q.done ? `<span class="pill ok">${q.passed}</span>` : '–'}</td>
+        <td>${q.done ? `<span class="pill ${q.done - q.passed ? 'bad' : ''}">${q.done - q.passed}</span>` : '–'}</td>
+        <td class="rowacts"><a href="/admin/quiz/${q.id}">Results</a> · ${deleteForm(q, '/admin/results', true)}</td></tr>`).join('')}
+    </table>
+    <p class="muted none" hidden>No sent quiz matches that search.</p>`
+    : '<p class="muted">Nothing sent yet.</p>'}`, { admin: true }));
 }));
 
-// Delete button with a confirm step; quizzes with results need DELETE typed.
-function deleteForm(q, done, small) {
-  const ask = done
-    ? `return prompt(${esc(JSON.stringify(`"${q.title}" has ${done} completed result${done === 1 ? '' : 's'} with signatures. Deleting removes them for good. Type DELETE to confirm.`))}) === 'DELETE'`
-    : `return confirm(${esc(JSON.stringify(`Delete "${q.title}"? No one has completed it yet. This can't be undone.`))})`;
-  return `<form method="post" action="/admin/quiz/${q.id}/delete" onsubmit="${ask}" class="${small ? 'inline-form' : ''}"><button class="${small ? 'link danger-link' : 'danger'}">Delete${small ? '' : ' quiz'}</button></form>`;
+app.get('/admin/send', (req, res) => res.redirect(/^\d+$/.test(String(req.query.quiz)) ? `/admin/saved/${req.query.quiz}/send` : '/admin/results'));
+
+/* ---------------- Admin tab ---------------- */
+const adminTabs = (on) => `<div class="subtabs">${[['saved', 'Saved quizzes'], ['employees', 'Employees'], ['groups', 'Groups']]
+  .map(([k, l]) => `<a href="/admin/${k}" class="${on === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+
+app.get('/admin/saved', h(async (req, res) => {
+  const [saved, empCount] = await Promise.all([store.listQuizzes('saved'), store.employeeCount()]);
+  const just = req.query.id && saved.find((q) => q.id === req.query.id);
+  res.send(layout('Saved quizzes', `${adminTabs('saved')}
+    <div class="row"><h1>Saved quizzes</h1><span><a class="btn ghost" href="/admin/quiz/import">Import quizzes</a> <a class="btn ghost" href="/admin/quiz/new#fromfile">Upload a quiz file</a> <a class="btn" href="/admin/quiz/new">+ New quiz</a></span></div>
+    ${just ? `<p class="okbox">Saved <b>${esc(just.title)}</b>. <a href="/admin/saved/${just.id}/send">Send it now →</a></p>` : ''}
+    ${req.query.msg === 'deleted' ? '<p class="okbox">Deleted.</p>' : ''}
+    <p class="muted">These are your master quizzes. Edit and rename them here. Sending one makes a copy that collects results on the <a href="/admin/results">Results</a> tab, so editing a saved quiz never changes results you already have. ${empCount} employees on file.</p>
+    ${saved.length ? `<table class="quizlist"><tr><th>Quiz</th><th>Questions</th><th>Times sent</th><th></th></tr>
+      ${saved.map((q) => `<tr><td><b>${esc(q.title)}</b></td><td>${q.n}</td><td>${q.times_sent}</td>
+        <td class="rowacts"><a class="btn mini" href="/admin/saved/${q.id}/send">Send</a> <a href="/admin/quiz/${q.id}/edit">Edit</a> · <a href="/q/preview/${q.id}" target="_blank">Preview</a> · <a href="/admin/quiz/${q.id}/quiz.json">Save as file</a> · ${deleteForm(q, '/admin/saved', true)}</td></tr>`).join('')}</table>`
+      : '<p>No saved quizzes yet. Click <b>+ New quiz</b> to make one.</p>'}`, { admin: true }));
+}));
+
+// Delete button. admin.js asks "Are you sure…" with Yes / Cancel before it goes through.
+const DELETE_MSG = 'Are you sure you want to delete? All information will be deleted and gone forever.';
+function deleteForm(q, back, small) {
+  return `<form method="post" action="/admin/quiz/${q.id}/delete" data-confirm="${esc(DELETE_MSG)}" class="${small ? 'inline-form' : ''}"><input type="hidden" name="back" value="${esc(back)}"><button class="${small ? 'link danger-link' : 'danger'}">Delete${small ? '' : ' quiz'}</button></form>`;
 }
 
 const KEYS = ['a', 'b', 'c', 'd'];
@@ -115,6 +155,7 @@ function questionBlock(q, i, locked) {
   return `
     <fieldset class="card qedit" ${locked ? 'disabled' : ''}>
       <legend>Question <span class="qnum">${i + 1}</span></legend>
+      ${locked ? '' : '<button type="button" class="qdel" title="Delete this question" aria-label="Delete this question">×</button>'}
       <textarea name="q${i}" rows="2" maxlength="500" placeholder="Question text (leave blank to skip this question)">${esc(q.text)}</textarea>
       ${KEYS.map((k, j) => `
         <div class="answer-edit">
@@ -150,14 +191,19 @@ function quizForm(quiz, action, locked, note) {
   <script>
     (function () {
       const add = document.getElementById('addq'); if (!add) return;
+      const list = document.getElementById('qlist');
+      let next = list.querySelectorAll('.qedit').length; // field numbers never repeat, even after deleting
+      const renumber = () => list.querySelectorAll('.qedit').forEach((f, k) => { f.querySelector('.qnum').textContent = k + 1; });
       add.addEventListener('click', () => {
-        const list = document.getElementById('qlist');
-        const i = list.querySelectorAll('.qedit').length;
-        if (i >= ${MAX_QUESTIONS}) return;
-        const html = document.getElementById('qtpl').innerHTML.replace(/__I__/g, i);
+        if (list.querySelectorAll('.qedit').length >= ${MAX_QUESTIONS}) return;
+        const html = document.getElementById('qtpl').innerHTML.replace(/__I__/g, next++);
         list.insertAdjacentHTML('beforeend', html);
-        list.lastElementChild.querySelector('.qnum').textContent = i + 1;
+        renumber();
         list.lastElementChild.querySelector('textarea').focus();
+      });
+      list.addEventListener('click', (e) => {
+        const x = e.target.closest('.qdel'); if (!x) return;
+        x.closest('.qedit').remove(); renumber(); // nothing is saved until Save quiz
       });
     })();
   </script>`;
@@ -190,7 +236,7 @@ function quizFromFile(q, n) {
 }
 
 app.get('/admin/quiz/import', (req, res) => {
-  res.send(layout('Import quizzes', `
+  res.send(layout('Import quizzes', `${adminTabs('saved')}
     <h1>Import quizzes</h1>
     <div class="card">
       <p>Pick a quiz file (<code>.json</code>), or paste its contents below. A file can hold one quiz or several. Quizzes with the same name as one you already have are skipped, so importing the same file twice is safe.</p>
@@ -217,17 +263,17 @@ app.post('/admin/quiz/import', h(async (req, res) => {
     if (r.error) return formError(res, `${r.error} Nothing was imported.`);
     parsed.push(r.quiz);
   }
-  const existing = new Set((await store.listQuizzes()).map((q) => q.title.trim().toLowerCase()));
+  const existing = new Set((await store.listQuizzes('saved')).map((q) => q.title.trim().toLowerCase()));
   const added = [], skipped = [];
   for (const q of parsed) {
     if (existing.has(q.title.toLowerCase())) { skipped.push(q.title); continue; }
     existing.add(q.title.toLowerCase());
-    added.push({ id: await store.createQuiz(q), q });
+    added.push({ id: await store.createQuiz({ ...q, kind: 'saved' }), q });
   }
   res.send(layout('Imported', `<div class="card narrow"><h1>Import done</h1>
-    ${added.length ? `<p>Added ${added.length} quiz${added.length === 1 ? '' : 'zes'}:</p><ul>${added.map(({ id, q }) => `<li><a href="/admin/quiz/${id}">${esc(q.title)}</a> (${q.questions.length} questions, pass with ${q.pass_score})</li>`).join('')}</ul>` : ''}
+    ${added.length ? `<p>Added ${added.length} quiz${added.length === 1 ? '' : 'zes'}:</p><ul>${added.map(({ id, q }) => `<li><b>${esc(q.title)}</b> (${q.questions.length} questions, pass with ${q.pass_score}) · <a href="/admin/saved/${id}/send">Send</a> · <a href="/admin/quiz/${id}/edit">Edit</a></li>`).join('')}</ul>` : ''}
     ${skipped.length ? `<p class="muted">Skipped because a quiz with that name already exists: ${skipped.map(esc).join(', ')}</p>` : ''}
-    <p><a href="/admin">← Back to quizzes</a></p></div>`, { admin: true }));
+    <p><a href="/admin/saved">← Back to saved quizzes</a></p></div>`, { admin: true }));
 }));
 
 app.get('/admin/quiz/:id/quiz.json', h(async (req, res) => {
@@ -243,10 +289,10 @@ app.get('/admin/quiz/:id/quiz.json', h(async (req, res) => {
 }));
 
 app.get('/admin/quiz/new', h(async (req, res) => {
-  const quizzes = await store.listQuizzes();
+  const quizzes = await store.listQuizzes('saved');
   const from = req.query.from ? await store.getQuiz(req.query.from) : null;
-  const start = from ? { ...from, title: `${from.title} (copy)`.slice(0, 120) } : {};
-  res.send(layout('New quiz', `<h1>New quiz</h1>
+  const start = from ? { ...from } : {};
+  res.send(layout('New quiz', `${adminTabs('saved')}<h1>New quiz</h1>
     <div class="start-grid">
       <div class="card start ${from ? '' : 'on'}" id="typeit">
         <h2>✏️ Type it in</h2>
@@ -274,9 +320,9 @@ app.get('/admin/quiz/new', h(async (req, res) => {
       </div>
     </div>
     <p id="filestatus" hidden></p>
-    ${from ? `<p class="okbox">Copied <b>${esc(from.title)}</b> (${total(from)} questions). Change anything you like, then save.</p>` : ''}
+    ${from ? `<p class="okbox">Copied <b>${esc(from.title)}</b> (${total(from)} questions). Give it a new name if you like, change anything, then save. The original isn't changed.</p>` : ''}
     ${quizForm(start, '/admin/quiz', false)}
-    <script src="/quiz-from-file.js"></script>
+    <script src="/quiz-from-file.js?v=${APP_VERSION}"></script>
     <script>
       // If the file reader script didn't load, say so instead of doing nothing.
       document.getElementById('quizfile').addEventListener('change', function () {
@@ -292,19 +338,21 @@ app.get('/admin/quiz/new', h(async (req, res) => {
 // Returns { questions } or { error }.
 function readQuestions(body) {
   const out = [];
-  for (let i = 0; i < MAX_QUESTIONS * 2; i++) {
+  let pos = 0;
+  for (let i = 0; i < 1000; i++) {
     if (!(`q${i}` in body)) continue;
+    const n = ++pos; // the number shown on the form
     const text = String(body[`q${i}`] || '').trim();
     const answers = KEYS.map((k, j) => ({ j, text: String(body[`q${i}${k}`] || '').trim() }));
     const filled = answers.filter((a) => a.text);
     if (!text) {
-      if (filled.length) return { error: `Question ${i + 1} has answers but no question text. Add the question, or clear its answers to skip it.` };
+      if (filled.length) return { error: `Question ${n} has answers but no question text. Add the question, or clear its answers to skip it.` };
       continue;
     }
-    if (filled.length < 2) return { error: `Question ${i + 1} needs at least two answers.` };
+    if (filled.length < 2) return { error: `Question ${n} needs at least two answers.` };
     const chosen = Number(body[`c${i}`]);
     const correct = filled.findIndex((a) => a.j === chosen);
-    if (correct < 0) return { error: `Question ${i + 1} needs a correct answer marked (next to an answer that isn't blank).` };
+    if (correct < 0) return { error: `Question ${n} needs a correct answer marked (next to an answer that isn't blank).` };
     const q = { text, correct };
     KEYS.forEach((k, j) => { q[k] = filled[j] ? filled[j].text : ''; });
     out.push(q);
@@ -320,58 +368,40 @@ app.post('/admin/quiz', h(async (req, res) => {
   const { questions, error } = readQuestions(req.body);
   if (!req.body.title) return formError(res, 'Add a quiz title.');
   if (error) return formError(res, error);
-  const id = await store.createQuiz({ title: req.body.title.trim().slice(0, 120), intro: (req.body.intro || '').trim(), pass_score: passScore(req.body.pass_score, questions.length), sms_message: DEFAULT_MSG, questions });
-  res.redirect(`/admin/quiz/${id}`);
+  const id = await store.createQuiz({ kind: 'saved', title: req.body.title.trim().slice(0, 120), intro: (req.body.intro || '').trim(), pass_score: passScore(req.body.pass_score, questions.length), sms_message: DEFAULT_MSG, questions });
+  res.redirect(`/admin/saved?id=${id}`);
 }));
 
-const hasSubmissions = async (id) => (await store.quizCounts(id)).done > 0;
-
+// Only saved quizzes are edited. Sent quizzes keep the questions people answered.
 app.get('/admin/quiz/:id/edit', h(async (req, res) => {
   const quiz = await store.getQuiz(req.params.id);
   if (!quiz) return res.sendStatus(404);
-  const done = (await store.quizCounts(quiz.id)).done;
-  const note = done ? `<div class="warn"><b>${done} ${done === 1 ? 'person has' : 'people have'} already taken this quiz.</b> You can still change anything.
-    If you change the questions or answers, saving creates a <b>new version</b> of the quiz with your changes, ready to send. This version and its results stay exactly as they are, so earlier results are still graded against the questions those people answered.
-    Changing only the title, instructions or passing score updates this quiz in place.</div>` : '';
-  res.send(layout('Edit quiz', `<h1>Edit quiz</h1>${quizForm(quiz, `/admin/quiz/${quiz.id}/edit`, false, note)}`, { admin: true }));
+  if (quiz.kind === 'sent') return res.redirect(quiz.source_id ? `/admin/quiz/${quiz.source_id}/edit` : `/admin/quiz/${quiz.id}`);
+  const note = '<p class="muted">Changes are used the next time you send this quiz. Quizzes already sent keep the questions people answered, so their results don\'t change.</p>';
+  res.send(layout('Edit quiz', `${adminTabs('saved')}<h1>Edit quiz</h1>${quizForm(quiz, `/admin/quiz/${quiz.id}/edit`, false, note)}`, { admin: true }));
 }));
-
-// "Title (v2)", "Title (v3)", … based on the quizzes that already exist.
-async function nextVersionTitle(title) {
-  const base = title.replace(/\s*\(v\d+\)$/i, '').trim();
-  const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:\\s*\\(v(\\d+)\\))?$', 'i');
-  let max = 1;
-  for (const q of await store.listQuizzes()) { const m = q.title.match(re); if (m) max = Math.max(max, Number(m[1] || 1)); }
-  return `${base} (v${max + 1})`.slice(0, 120);
-}
-const sameQuestions = (a, b) => JSON.stringify((a || []).map((q) => [q.text, q.a, q.b, q.c, q.d, q.correct])) === JSON.stringify((b || []).map((q) => [q.text, q.a, q.b, q.c, q.d, q.correct]));
 
 app.post('/admin/quiz/:id/edit', h(async (req, res) => {
   const quiz = await store.getQuiz(req.params.id);
-  if (!quiz || !req.body.title) return res.sendStatus(400);
+  if (!quiz || quiz.kind === 'sent') return res.sendStatus(404);
+  if (!req.body.title) return formError(res, 'Add a quiz title.');
   const { questions, error } = readQuestions(req.body);
   if (error) return formError(res, error);
-  const data = { title: req.body.title.trim().slice(0, 120), intro: (req.body.intro || '').trim(), pass_score: passScore(req.body.pass_score, questions.length) };
-  if ((await hasSubmissions(quiz.id)) && !sameQuestions(quiz.questions, questions)) {
-    // People already answered the old questions: keep that quiz as it is and save the changes as a new version.
-    const title = data.title === quiz.title ? await nextVersionTitle(quiz.title) : data.title;
-    const id = await store.createQuiz({ ...data, title, sms_message: quiz.sms_message, questions });
-    return res.redirect(`/admin/quiz/${id}?msg=newversion&from=${quiz.id}`);
-  }
-  data.questions = questions;
-  await store.updateQuiz(quiz.id, data);
-  res.redirect(`/admin/quiz/${quiz.id}?msg=saved`);
+  await store.updateQuiz(quiz.id, { title: req.body.title.trim().slice(0, 120), intro: (req.body.intro || '').trim(), pass_score: passScore(req.body.pass_score, questions.length), questions });
+  res.redirect(`/admin/saved?id=${quiz.id}`);
 }));
 
 app.post('/admin/quiz/:id/delete', h(async (req, res) => {
   await store.deleteQuiz(req.params.id);
-  res.redirect('/admin');
+  const back = ['/admin/saved', '/admin/results'].includes(req.body.back) ? req.body.back : '/admin/results';
+  res.redirect(`${back}?msg=deleted`);
 }));
 
 /* ---------------- quiz dashboard: links, texting, results ---------------- */
 app.get('/admin/quiz/:id', h(async (req, res) => {
   const quiz = await store.getQuiz(req.params.id);
   if (!quiz) return res.sendStatus(404);
+  if (quiz.kind === 'saved') return res.redirect(`/admin/quiz/${quiz.id}/edit`);
   const [rows, emps] = await Promise.all([store.listAssignments(quiz.id), store.listEmployees()]);
   rows.sort((a, b) => (a.completed === b.completed ? a.name.localeCompare(b.name) : a.completed ? -1 : 1));
   const filter = req.query.show || 'all';
@@ -383,7 +413,7 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
   const linked = new Set(rows.map((r) => r.phone));
   const notYet = emps.filter((e) => !linked.has(e.phone));
   const missing = notYet.length;
-  const groups = [...notYet.reduce((m, e) => (e.group_name ? m.set(e.group_name, (m.get(e.group_name) || 0) + 1) : m), new Map())].sort();
+  const groupsOf = new Map(emps.map((e) => [e.phone, e.groups.map((g) => g.name).join(' ')]));
   const unsent = rows.filter((r) => !r.completed && !r.sent_at).length;
   const remindable = rows.filter((r) => !r.completed && r.sent_at).length;
   const failed = rows.filter((r) => r.send_status === 'failed').length;
@@ -417,14 +447,13 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
   };
 
   res.send(layout(quiz.title, `
-    <div class="row"><h1>${esc(quiz.title)}</h1>
-      <span><a class="btn ghost" href="#again">Send again as a new round</a>
-      <a class="btn ghost" href="/admin/quiz/${quiz.id}/edit">Edit quiz</a>
-      <a class="btn ghost" href="/admin/quiz/${quiz.id}/quiz.json" title="Save the questions as a file you can import again later">Save as file</a>
+    <p class="crumbs"><a href="/admin/results">← Results for sent quizzes</a></p>
+    <div class="row"><h1>${esc(quiz.title)} ${quiz.label ? `<span class="pill warnp">${esc(quiz.label)}</span>` : ''}</h1>
+      <span>${quiz.source_id ? `<a class="btn ghost" href="/admin/saved/${quiz.source_id}/send">Send this quiz again</a>` : ''}
       <a class="btn ghost" href="/q/preview/${quiz.id}" target="_blank">Preview</a>
-      ${deleteForm(quiz, done.length, true)}</span></div>
-    ${req.query.msg === 'newversion' ? `<p class="okbox">Saved as a new version because people had already taken the earlier one. The <a href="/admin/quiz/${esc(req.query.from || '')}">earlier version</a> keeps its results. This version is ready to send.</p>` : ''}
-    ${req.query.msg === 'saved' ? '<p class="okbox">Changes saved.</p>' : ''}
+      ${deleteForm(quiz, '/admin/results', true)}</span></div>
+    <p class="muted">Sent ${fmtDate(quiz.created_at)}.${quiz.source_id ? ` To change the questions for next time, edit the <a href="/admin/quiz/${quiz.source_id}/edit">saved quiz</a> under Admin.` : ''}</p>
+    ${req.query.msg === 'sent' ? `<p class="okbox">Quiz links created. ${smsEnabled ? 'Texts are on their way.' : 'Tap <b>Text</b> next to each name below to send it.'}</p>` : ''}
     ${req.query.msg === 'retake' ? `<p class="okbox">Retake created with the answer choices shuffled. ${smsEnabled ? 'Texts are on their way.' : 'Tap <b>Text</b> next to each name below to send it.'}</p>` : ''}
 
     <div class="stats">
@@ -442,20 +471,7 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
         <button class="ghost">Save message</button>
       </form>
       ${missing ? `
-        <form method="post" action="/admin/quiz/${quiz.id}/links" class="who" id="whoform">
-          <p><b>${smsEnabled ? 'Who should get it?' : 'Who should get a link?'}</b> <span class="muted">${missing} employee${missing === 1 ? ' hasn\'t' : 's haven\'t'} been given this quiz yet.</span></p>
-          <label class="radio"><input type="radio" name="who" value="all" checked> Everyone not given it yet (${missing})</label>
-          ${groups.length ? `<label class="radio"><input type="radio" name="who" value="group"> A group:&nbsp;
-            <select name="group">${groups.map(([g, n]) => `<option value="${esc(g)}">${esc(g)} (${n})</option>`).join('')}</select></label>` : ''}
-          <label class="radio"><input type="radio" name="who" value="pick"> Pick people</label>
-          <div id="pickbox" hidden>
-            <input type="search" class="search" data-search="picklist" placeholder="Search by name, phone or group">
-            <p class="muted"><button type="button" class="link" data-pick="all">Select all shown</button> · <button type="button" class="link" data-pick="none">Clear</button> · <span id="pickcount">0</span> selected</p>
-            <div class="picklist-wrap"><table id="picklist">${notYet.map((e) => `<tr data-s="${esc((e.name + ' ' + e.phone.replace(/\D/g, '') + ' ' + (e.group_name || '')).toLowerCase())}">
-              <td><label class="radio"><input type="checkbox" name="phones" value="${esc(e.phone)}"> ${esc(e.name)}</label></td><td>${esc(fmtPhone(e.phone))}</td><td class="muted">${esc(e.group_name || '')}</td></tr>`).join('')}</table></div>
-          </div>
-          <button>${smsEnabled ? 'Text the quiz to them' : 'Create their quiz links'}</button>
-        </form>` : rows.length ? '<p class="muted">Everyone on the employee list has been given this quiz. To send it again to the same people, use <b>Send again as a new round</b> below.</p>' : '<p>No employees yet. <a href="/admin/employees">Add employees</a> first.</p>'}
+        ${whoPicker(notYet, `/admin/quiz/${quiz.id}/links`, `<b>Send to more people?</b> <span class="muted">${missing} employee${missing === 1 ? ' hasn\'t' : 's haven\'t'} been given this quiz yet.</span>`, 'Everyone not given it yet')}` : rows.length ? '<p class="muted">Everyone on the employee list has been given this quiz.</p>' : '<p>No employees yet. <a href="/admin/employees">Add employees</a> first.</p>'}
       ${smsEnabled ? `
         ${unsent ? `<form method="post" action="/admin/quiz/${quiz.id}/send?which=unsent" onsubmit="return confirm('Text ${unsent} people now?')"><button>Text ${unsent} not sent yet</button></form>` : ''}
         ${remindable ? `<form method="post" action="/admin/quiz/${quiz.id}/send?which=remind" onsubmit="return confirm('Send a reminder to ${remindable} people who haven\\'t finished?')"><button class="ghost">Remind ${remindable} who haven't finished</button></form>` : ''}
@@ -467,10 +483,10 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
     <p class="filters">Show:
       ${[['all', 'All'], ['done', 'Completed'], ['passed', `Passed (${passed})`], ['failedq', `Failed (${done.length - passed})`], ['notdone', 'Not completed'], ['notsent', 'Not texted yet'], ...(smsEnabled ? [['failed', 'Text failed']] : [])].map(([k, l]) =>
         `<a href="?show=${k}" class="${filter === k ? 'on' : ''}">${l}</a>`).join('')}</p>
-    <input type="search" class="search" data-search="people" placeholder="Search by name or phone number" aria-label="Search people">
+    <input type="search" class="search" data-search="people" placeholder="Search by name, phone number or group" aria-label="Search people">
     <table class="results" id="people">
       <tr><th>Name</th><th>Phone</th><th>Status</th><th>Wrong answers</th><th>Completed</th><th></th></tr>
-      ${shown.map((r) => `<tr id="r-${r.id}" data-s="${esc((r.name + ' ' + r.phone.replace(/\D/g, '')).toLowerCase())}">
+      ${shown.map((r) => `<tr id="r-${r.id}" data-s="${esc((r.name + ' ' + r.phone.replace(/\D/g, '') + ' ' + (groupsOf.get(r.phone) || '')).toLowerCase())}">
         <td>${r.completed ? `<a href="/admin/result/${r.id}" title="See ${esc(r.name)}'s answers">${esc(r.name)}</a>` : esc(r.name)}</td><td>${esc(fmtPhone(r.phone))}</td><td class="st">${status(r)}</td>
         <td>${r.completed ? missList(r) : ''}</td><td>${fmtTime(r.completed_at)}</td>
         <td>${actions(r)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nobody here yet.</td></tr>'}
@@ -502,22 +518,13 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
           <div class="picklist-wrap"><table id="retakelist">${done.filter((r) => r.score < quiz.pass_score).map((r) => `<tr data-s="${esc((r.name + ' ' + r.phone.replace(/\D/g, '')).toLowerCase())}">
             <td><label class="radio"><input type="checkbox" name="ids" value="${r.id}"> ${esc(r.name)}</label></td><td>${esc(fmtPhone(r.phone))}</td><td><span class="pill bad">${r.score}/${N}</span></td></tr>`).join('')}</table></div>
         </div>
-        <label>Title for the retake <input name="title" required maxlength="120" value="${esc(quiz.title.replace(/\s+–\s+Retake.*$/, ''))} – Retake (${new Date().toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: process.env.TIMEZONE || 'America/New_York' })})"></label>
+        <label>Quiz title employees see <input name="title" required maxlength="120" value="${esc(quiz.title)}"></label>
+        <p class="muted">It's marked as a Retake on your Results list only.</p>
         <button>${smsEnabled ? 'Text them the retake' : 'Create retake links'}</button>
       </form>
     </div>` : ''}
 
-    <div class="card" id="again">
-      <h2>Send again as a new round</h2>
-      <p class="muted">Makes a fresh copy of this quiz (same questions, passing score and message) with no one sent yet. This quiz and its results stay as they are. Then pick who gets the new round: everyone, a group, or specific people. You can edit the copy's questions before sending.</p>
-      <form method="post" action="/admin/quiz/${quiz.id}/copy" class="inline">
-        <input name="title" required maxlength="120" value="${esc(quiz.title)} (${new Date().toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: process.env.TIMEZONE || 'America/New_York' })})" aria-label="Title for the new round">
-        <button>Make new round</button>
-      </form>
-    </div>
-
-    <div class="danger-zone">${deleteForm(quiz, done.length)}<span class="muted">Removes this quiz${done.length ? ` and its ${done.length} result${done.length === 1 ? '' : 's'}` : ''} for good.</span></div>
-    <script src="/admin.js"></script>`, { admin: true }));
+    <div class="danger-zone">${deleteForm(quiz, '/admin/results')}<span class="muted">Removes this sent quiz${done.length ? ` and its ${done.length} result${done.length === 1 ? '' : 's'} and signatures` : ''} for good. The saved quiz under Admin stays.</span></div>`, { admin: true }));
 }));
 
 app.post('/admin/quiz/:id/message', h(async (req, res) => {
@@ -541,14 +548,6 @@ async function textAll(req, quiz, list) {
   await Promise.all(Array.from({ length: 8 }, worker));
 }
 
-app.post('/admin/quiz/:id/copy', h(async (req, res) => {
-  const quiz = await store.getQuiz(req.params.id);
-  if (!quiz) return res.sendStatus(404);
-  const title = String(req.body.title || '').trim().slice(0, 120) || `${quiz.title} (copy)`;
-  const id = await store.createQuiz({ title, intro: quiz.intro, pass_score: quiz.pass_score, sms_message: quiz.sms_message, questions: quiz.questions });
-  res.redirect(`/admin/quiz/${id}`);
-}));
-
 // Shuffle each question's choices so the correct answer moves to a different letter when possible.
 function shuffleChoices(q) {
   const o = opts(q);
@@ -571,8 +570,8 @@ app.post('/admin/quiz/:id/retake', h(async (req, res) => {
     failedRows = failedRows.filter((r) => ids.has(r.id));
   }
   if (!failedRows.length) return res.redirect(`/admin/quiz/${quiz.id}#retake`);
-  const title = String(req.body.title || '').trim().slice(0, 120) || `${quiz.title} – Retake`;
-  const id = await store.createQuiz({ title, intro: quiz.intro, pass_score: quiz.pass_score, sms_message: quiz.sms_message, questions: quiz.questions.map(shuffleChoices) });
+  const title = String(req.body.title || '').trim().slice(0, 120) || quiz.title;
+  const id = await store.createQuiz({ kind: 'sent', source_id: quiz.source_id, label: 'Retake', title, intro: quiz.intro, pass_score: quiz.pass_score, sms_message: quiz.sms_message, questions: quiz.questions.map(shuffleChoices) });
   await store.createAssignments(id, failedRows.map((r) => ({ phone: r.phone, name: r.name })), () => token());
   if (smsEnabled) return res.send(continuePage(`/admin/quiz/${id}/send?which=unsent`, 'Starting to send texts…'));
   res.redirect(`/admin/quiz/${id}?msg=retake`);
@@ -584,16 +583,76 @@ app.post('/admin/quiz/:id/links', h(async (req, res) => {
   if (!quiz) return res.sendStatus(404);
   const [rows, emps] = await Promise.all([store.listAssignments(quiz.id), store.listEmployees()]);
   const have = new Set(rows.map((r) => r.phone));
-  let people = emps.filter((e) => !have.has(e.phone));
-  if (req.body.who === 'group') people = people.filter((e) => e.group_name === req.body.group);
-  if (req.body.who === 'pick') {
-    const picked = new Set([].concat(req.body.phones || []));
-    people = people.filter((e) => picked.has(e.phone));
-  }
+  const people = pickPeople(req.body, emps.filter((e) => !have.has(e.phone)));
   if (!people.length) return res.redirect(`/admin/quiz/${quiz.id}`);
   await store.createAssignments(quiz.id, people, () => token());
   if (smsEnabled) return res.send(continuePage(`/admin/quiz/${quiz.id}/send?which=unsent`, 'Starting to send texts…'));
-  res.redirect(`/admin/quiz/${quiz.id}`);
+  res.redirect(`/admin/quiz/${quiz.id}?msg=sent`);
+}));
+
+/* ---------------- sending a saved quiz ---------------- */
+// "Who gets it?" chooser: everyone in the list, one or more groups, or picked people.
+function whoPicker(people, action, heading, allLabel, extra = '') {
+  const groups = new Map();
+  people.forEach((e) => e.groups.forEach((g) => { const x = groups.get(g.id) || { name: g.name, n: 0 }; x.n++; groups.set(g.id, x); }));
+  const glist = [...groups].sort((a, b) => a[1].name.localeCompare(b[1].name));
+  return `<form method="post" action="${action}" class="who" id="whoform">
+    ${extra}
+    <p>${heading}</p>
+    <label class="radio"><input type="radio" name="who" value="all" checked> ${allLabel} (${people.length})</label>
+    ${glist.length ? `<label class="radio"><input type="radio" name="who" value="groups"> One or more groups:</label>
+      <div class="groupticks">${glist.map(([id, g]) => `<label class="chip"><input type="checkbox" name="groups" value="${id}"> ${esc(g.name)} (${g.n})</label>`).join('')}</div>` : ''}
+    <label class="radio"><input type="radio" name="who" value="pick"> Pick people</label>
+    <div id="pickbox" hidden>
+      <input type="search" class="search" data-search="picklist" placeholder="Search by name, phone or group">
+      <p class="muted"><button type="button" class="link" data-pick="all">Select all shown</button> · <button type="button" class="link" data-pick="none">Clear</button> · <span id="pickcount">0</span> selected</p>
+      <div class="picklist-wrap"><table id="picklist">${people.map((e) => `<tr data-s="${esc((e.name + ' ' + e.phone.replace(/\D/g, '') + ' ' + e.groups.map((g) => g.name).join(' ')).toLowerCase())}">
+        <td><label class="radio"><input type="checkbox" name="phones" value="${esc(e.phone)}"> ${esc(e.name)}</label></td><td>${esc(fmtPhone(e.phone))}</td><td class="muted">${esc(e.groups.map((g) => g.name).join(', '))}</td></tr>`).join('')}</table></div>
+    </div>
+    <button>${smsEnabled ? 'Text the quiz to them' : 'Create their quiz links'}</button>
+  </form>`;
+}
+function pickPeople(body, people) {
+  if (body.who === 'groups') {
+    const gs = new Set([].concat(body.groups || []));
+    return people.filter((e) => e.groups.some((g) => gs.has(g.id)));
+  }
+  if (body.who === 'pick') {
+    const picked = new Set([].concat(body.phones || []));
+    return people.filter((e) => picked.has(e.phone));
+  }
+  return people;
+}
+
+app.get('/admin/saved/:id/send', h(async (req, res) => {
+  const quiz = await store.getQuiz(req.params.id);
+  if (!quiz || quiz.kind !== 'saved') return res.redirect('/admin/results');
+  const emps = await store.listEmployees();
+  res.send(layout(`Send ${quiz.title}`, `
+    <p class="crumbs"><a href="/admin/results">← Results for sent quizzes</a></p>
+    <h1>Send: ${esc(quiz.title)}</h1>
+    <p class="muted">${total(quiz)} questions, pass with ${quiz.pass_score}. <a href="/q/preview/${quiz.id}" target="_blank">Preview</a> · <a href="/admin/quiz/${quiz.id}/edit">Edit first</a></p>
+    ${req.query.e ? '<p class="err">Nobody was chosen. Tick a group or at least one person.</p>' : ''}
+    <div class="card">
+      ${emps.length ? whoPicker(emps, `/admin/saved/${quiz.id}/send`, `<b>Who should get it?</b>`, 'Everyone on the employee list',
+        `<label>Text message (<code>{link}</code> becomes each person's own link, <code>{first}</code> their first name)
+          <textarea name="message" rows="2" maxlength="300">${esc(quiz.sms_message || DEFAULT_MSG)}</textarea></label>`)
+      : '<p>No employees yet. <a href="/admin/employees">Add employees</a> first.</p>'}
+    </div>
+    <p class="muted">This sends a copy of the quiz as it is now. Its results show on the Results tab. ${smsEnabled ? '' : 'Next you\'ll get a <b>Text</b> button for each person.'}</p>`, { admin: true }));
+}));
+
+app.post('/admin/saved/:id/send', h(async (req, res) => {
+  const quiz = await store.getQuiz(req.params.id);
+  if (!quiz || quiz.kind !== 'saved') return res.redirect('/admin/results');
+  const people = pickPeople(req.body, await store.listEmployees());
+  if (!people.length) return res.redirect(`/admin/saved/${quiz.id}/send?e=1`);
+  const sms_message = String(req.body.message || quiz.sms_message || DEFAULT_MSG).trim().slice(0, 300);
+  await store.updateQuiz(quiz.id, { sms_message });
+  const id = await store.createQuiz({ kind: 'sent', source_id: quiz.id, title: quiz.title, intro: quiz.intro, pass_score: quiz.pass_score, sms_message, questions: quiz.questions });
+  await store.createAssignments(id, people, () => token());
+  if (smsEnabled) return res.send(continuePage(`/admin/quiz/${id}/send?which=unsent`, 'Starting to send texts…'));
+  res.redirect(`/admin/quiz/${id}?msg=sent`);
 }));
 
 // Hosting functions have short time limits, so texts go out in batches of 50; the page keeps going on its own.
@@ -643,6 +702,23 @@ app.get('/admin/quiz/:id/export.csv', h(async (req, res) => {
 }));
 
 /* ---------------- one person's result with signature ---------------- */
+// Every question with the person's answer: right answers green, misses red with the correct answer.
+// Used on the admin's result page and on the employee's own page after they submit.
+function answerReview(quiz, ans, employee) {
+  const missed = quiz.questions.map((q, i) => i).filter((i) => ans[i] !== quiz.questions[i].correct);
+  const pick = employee ? 'You picked' : 'Picked';
+  return `<div class="card ${missed.length ? 'missbox' : ''}">
+      <h2>${missed.length ? `Missed ${missed.length} of ${total(quiz)}` : 'No questions missed'}</h2>
+      ${missed.length ? `${employee ? '<p>These are the ones to study:</p>' : ''}<ul class="misses">${missed.map((i) => { const q = quiz.questions[i]; return `<li><a href="#q${i + 1}"><b>Q${i + 1}.</b> ${esc(q.text)}</a><br>
+        <span class="bad">${pick} ${LETTERS[ans[i]]}: ${esc(q[KEYS[ans[i]]])}</span> · <span class="ok">Correct ${LETTERS[q.correct]}: ${esc(q[KEYS[q.correct]])}</span></li>`; }).join('')}</ul>` : ''}
+    </div>
+    <h2>All ${employee ? 'your ' : ''}answers</h2>
+    ${quiz.questions.map((q, i) => `<div class="card qr ${ans[i] === q.correct ? '' : 'low'}" id="q${i + 1}">
+      <div class="qtext"><span class="qn">${i + 1}</span><span>${esc(q.text)}</span><span class="pct ${ans[i] === q.correct ? 'ok' : 'bad'}">${ans[i] === q.correct ? '✓ Right' : '✗ Missed'}</span></div>
+      ${opts(q).map((o) => `<div class="qopt ${o.j === q.correct ? 'right' : o.j === ans[i] ? 'missed' : ''}"><span class="L">${LETTERS[o.j]}</span><span class="t">${esc(o.text)}${o.j === ans[i] ? ` <b>← ${employee ? 'Your' : 'Their'} answer</b>` : ''}${o.j === q.correct && o.j !== ans[i] ? ' <b>✓ Correct</b>' : ''}</span></div>`).join('')}
+    </div>`).join('')}`;
+}
+
 app.get('/admin/result/:token', h(async (req, res) => {
   const r = await store.getAssignment(req.params.token);
   if (!r || !r.completed) return res.sendStatus(404);
@@ -656,19 +732,7 @@ app.get('/admin/result/:token', h(async (req, res) => {
       <p>Score: <b>${r.score}/${total(quiz)}</b> (${r.score >= quiz.pass_score ? 'Passed' : 'Did not pass'}, passing is ${quiz.pass_score})<br>
       Completed: ${fmtTime(r.completed_at)}</p>
     </div>
-    ${(() => {
-      const missed = quiz.questions.map((q, i) => i).filter((i) => ans[i] !== quiz.questions[i].correct);
-      return `<div class="card ${missed.length ? 'missbox' : ''}">
-      <h2>${missed.length ? `Missed ${missed.length} of ${total(quiz)}` : 'No questions missed'}</h2>
-      ${missed.length ? `<ul class="misses">${missed.map((i) => { const q = quiz.questions[i]; return `<li><a href="#q${i + 1}"><b>Q${i + 1}.</b> ${esc(q.text)}</a><br>
-        <span class="bad">Picked ${LETTERS[ans[i]]}: ${esc(q[KEYS[ans[i]]])}</span> · <span class="ok">Correct ${LETTERS[q.correct]}: ${esc(q[KEYS[q.correct]])}</span></li>`; }).join('')}</ul>` : ''}
-    </div>`;
-    })()}
-    <h2>All answers</h2>
-    ${quiz.questions.map((q, i) => `<div class="card qr ${ans[i] === q.correct ? '' : 'low'}" id="q${i + 1}">
-      <div class="qtext"><span class="qn">${i + 1}</span><span>${esc(q.text)}</span><span class="pct ${ans[i] === q.correct ? 'ok' : 'bad'}">${ans[i] === q.correct ? '✓ Right' : '✗ Missed'}</span></div>
-      ${opts(q).map((o) => `<div class="qopt ${o.j === q.correct ? 'right' : o.j === ans[i] ? 'missed' : ''}"><span class="L">${LETTERS[o.j]}</span><span class="t">${esc(o.text)}${o.j === ans[i] ? ' <b>← Their answer</b>' : ''}${o.j === q.correct && o.j !== ans[i] ? ' <b>✓ Correct</b>' : ''}</span></div>`).join('')}
-    </div>`).join('')}
+    ${answerReview(quiz, ans, false)}
     <div class="card attest">
       <p>“I, <b>${esc(r.signed_name)}</b>, confirm that I personally completed this quiz.”</p>
       ${r.signature_type === 'drawn'
@@ -687,43 +751,57 @@ app.post('/admin/result/:token/reset', h(async (req, res) => {
   res.redirect(`/admin/quiz/${r.quiz_id}`);
 }));
 
-/* ---------------- employees (name, phone, optional group) ---------------- */
-app.get('/admin/employees', h(async (req, res) => {
-  const emps = await store.listEmployees();
-  const q = req.query;
-  const msg = q.added !== undefined
-    ? `<p class="okbox">${q.one ? (Number(q.added) ? 'Added.' : Number(q.updated) ? 'That phone number was already on the list, so that person was updated.' : 'No changes: that person is already on the list.')
-        : `Added ${Number(q.added)} new, updated ${Number(q.updated)} existing${q.group ? ` in the group <b>${esc(q.group)}</b>` : ''}.`}
-      ${Number(q.removed) ? ` Removed ${Number(q.removed)} who weren't on the new list (their past results are kept).` : ''}
-      ${Number(q.bad) ? ` ${Number(q.bad)} line${Number(q.bad) === 1 ? ' was' : 's were'} skipped (listed below).` : ''}</p>` : '';
+/* ---------------- employees (name, phone, groups) ---------------- */
+// Upload results message, shared by the Employees and group pages.
+function uploadMsg(q) {
+  if (q.added === undefined) return '';
   const bad = q.badlines ? String(q.badlines).split('|').slice(0, 50) : [];
-  const groups = [...emps.reduce((m, e) => (e.group_name ? m.set(e.group_name, (m.get(e.group_name) || 0) + 1) : m), new Map())].sort((a, b) => a[0].localeCompare(b[0]));
-  const ungrouped = emps.filter((e) => !e.group_name).length;
-  res.send(layout('Employees', `
+  return `<p class="okbox">${q.one ? (Number(q.added) ? 'Added.' : Number(q.updated) ? 'That phone number was already on the list, so that person was updated.' : 'That person is already on the list.')
+      : `Added ${Number(q.added)} new, updated ${Number(q.updated)} existing.`}
+    ${Number(q.removed) ? ` Took ${Number(q.removed)} who weren't on the new list out of this group (they're still on the employee list).` : ''}
+    ${Number(q.bad) ? ` ${Number(q.bad)} line${Number(q.bad) === 1 ? ' was' : 's were'} skipped (listed below).` : ''}</p>
+    ${bad.length ? `<div class="warn"><b>Skipped lines</b> (missing name or not a valid US phone number):<ul>${bad.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}`;
+}
+const uploadQuery = (r, extra = '') => {
+  const badlines = r.bad.map((b) => `Line ${b.line}: ${b.text}`.slice(0, 120)).slice(0, 50).join('|');
+  return `added=${r.added}&updated=${r.updated}&removed=${r.removed || 0}&bad=${r.bad.length}&badlines=${encodeURIComponent(badlines)}${extra}`;
+};
+// The CSV/Excel upload form. groupFixed: uploading on a group's page.
+const uploadForm = (action, groupFixed) => `
+  <p>Upload a list from <b>Excel (.xlsx)</b> or a <b>CSV</b> file. It needs a <b>name</b> column (or "First name" and "Last name") and a <b>phone</b> column. Only name, phone and group are kept; other columns, like addresses, are ignored.</p>
+  <p class="muted">People already on the list (same phone number) are updated, not duplicated.${groupFixed ? ' Everyone in the file is added to this group, and keeps any other groups they\'re in.' : ' A <b>group</b> column is used if the file has one (separate several groups with ;).'}</p>
+  <form method="post" action="${action}" id="imp">
+    <input type="file" accept=".csv,.xlsx,.xls,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" id="csvfile">
+    <p id="filemsg" class="muted" hidden></p>
+    ${groupFixed ? `<label class="radio"><input type="checkbox" name="replace" value="1" id="replace">
+      &nbsp;This is the complete list for this group. Take anyone else out of the group. (They stay on the employee list and keep their results.)</label>`
+    : `<label>Also add everyone in this upload to a group (optional)
+      <input name="group_all" id="group_all" maxlength="60" list="grouplist" placeholder="e.g. Tellers, Cage, Night shift"></label>
+      <p class="muted">Pick an existing group or type a new name. It's added to any groups they're already in.</p>`}
+    <details class="paste"><summary>…or paste rows instead of choosing a file</summary>
+      <textarea name="csv" id="csvtext" rows="6" placeholder="name,phone&#10;Jane Smith,(555) 123-4567&#10;John Doe,555-987-6543"></textarea>
+    </details>
+    <button>Upload list</button>
+  </form>
+  <p class="muted"><a href="/sample-employees.csv">Download a sample file</a></p>`;
+
+const splitGroups = (g) => String(g || '').split(/[;|]/).map((x) => x.trim().slice(0, 60)).filter(Boolean);
+const enc = encodeURIComponent;
+
+app.get('/admin/employees', h(async (req, res) => {
+  const [emps, groups] = await Promise.all([store.listEmployees(), store.listGroups()]);
+  const q = req.query;
+  const ungrouped = emps.filter((e) => !e.groups.length).length;
+  const tags = (e) => `${e.groups.map((g) => `<span class="tag">${esc(g.name)}<form method="post" action="/admin/employees/${enc(e.phone)}/groups/remove" class="inline-form"><input type="hidden" name="group" value="${g.id}"><button class="x" title="Take ${esc(e.name)} out of ${esc(g.name)}" aria-label="Remove from ${esc(g.name)}">×</button></form></span>`).join('')}
+    <details class="addgrp"><summary>+ Add to ${e.groups.length ? 'another' : 'a'} group</summary>
+      <form method="post" action="/admin/employees/${enc(e.phone)}/groups/add" class="inline"><input name="group" list="grouplist" required maxlength="60" placeholder="Group name" aria-label="Group name"><button class="mini">Add</button></form></details>`;
+  res.send(layout('Employees', `${adminTabs('employees')}
     <h1>Employees <span class="muted">(${emps.length})</span></h1>
-    ${msg}${bad.length ? `<div class="warn"><b>Skipped lines</b> (missing name or not a valid US phone number):<ul>${bad.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
+    ${uploadMsg(q)}${q.msg === 'saved' ? '<p class="okbox">Saved.</p>' : ''}
 
     <details class="panel" id="bulk" ${q.open === 'bulk' ? 'open' : ''}>
       <summary class="btn">Bulk upload employees</summary>
-      <div class="card">
-        <p>Upload an employee list from <b>Excel (.xlsx)</b> or a <b>CSV</b> file. It needs a <b>name</b> column (or "First name" and "Last name") and a <b>phone</b> column. Only name, phone and group are kept; other columns, like addresses, are ignored.</p>
-        <p class="muted">People already on the list (same phone number) are updated, not duplicated.</p>
-        <form method="post" action="/admin/employees/import" id="imp">
-          <input type="file" accept=".csv,.xlsx,.xls,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" id="csvfile">
-          <p id="filemsg" class="muted" hidden></p>
-          <label>Put everyone in this upload into this group (optional)
-            <input name="group_all" id="group_all" maxlength="60" list="grouplist" placeholder="e.g. Tellers, Cage, Night shift">
-          </label>
-          <p class="muted">Pick an existing group or type a new name. Leave it blank to use a group column from the file, if it has one.</p>
-          <label class="radio"><input type="checkbox" name="replace" value="1" id="replace" disabled>
-            &nbsp;This is the complete, current list for this group. Remove anyone in the group who isn't on it. (Their past quiz results are kept.)</label>
-          <details class="paste"><summary>…or paste rows instead of choosing a file</summary>
-            <textarea name="csv" id="csvtext" rows="6" placeholder="name,phone&#10;Jane Smith,(555) 123-4567&#10;John Doe,555-987-6543"></textarea>
-          </details>
-          <button>Upload list</button>
-        </form>
-        <p class="muted"><a href="/sample-employees.csv">Download a sample file</a></p>
-      </div>
+      <div class="card">${uploadForm('/admin/employees/import', false)}</div>
     </details>
 
     <details class="panel" id="addone" ${q.open === 'addone' ? 'open' : ''}>
@@ -734,59 +812,213 @@ app.get('/admin/employees', h(async (req, res) => {
           <input name="phone" placeholder="Mobile phone" required maxlength="20" inputmode="tel" autocomplete="off">
           <input name="group" placeholder="Group (optional)" maxlength="60" list="grouplist">
           <button>Add employee</button></form>
-        <p class="muted">For a new hire. If the phone number is already on the list, that person's name and group are updated instead.</p>
+        <p class="muted">For a new hire. If the phone number is already on the list, that person's name is updated and the group is added.</p>
       </div>
     </details>
+    <a class="btn ghost" href="/admin/groups">Manage groups</a>
 
-    <datalist id="grouplist">${groups.map(([g]) => `<option value="${esc(g)}">`).join('')}</datalist>
+    <datalist id="grouplist">${groups.map((g) => `<option value="${esc(g.name)}">`).join('')}</datalist>
     ${groups.length ? `<p class="groups">Groups:
       <button type="button" class="chip" data-filter="">Everyone (${emps.length})</button>
-      ${groups.map(([g, n]) => `<button type="button" class="chip" data-filter="${esc(g.toLowerCase())}">${esc(g)} (${n})</button>`).join('')}
-      ${ungrouped ? `<span class="muted">· ${ungrouped} with no group</span>` : ''}</p>` : ''}
+      ${groups.map((g) => `<button type="button" class="chip" data-filter="${esc(g.name.toLowerCase())}">${esc(g.name)} (${g.n})</button>`).join('')}
+      ${ungrouped ? `<span class="muted">· ${ungrouped} in no group</span>` : ''}</p>` : ''}
     <input type="search" class="search" data-search="emps" placeholder="Search by name, phone number or group" aria-label="Search employees">
-    <table id="emps"><tr><th>Name</th><th>Phone</th><th>Group <span class="muted">(type to change)</span></th><th></th></tr>
-      ${emps.map((e) => `<tr data-s="${esc((e.name + ' ' + e.phone.replace(/\D/g, '') + ' ' + (e.group_name || '')).toLowerCase())}"><td>${esc(e.name)}</td><td>${esc(fmtPhone(e.phone))}</td>
-        <td><input class="groupin" data-group-phone="${esc(e.phone)}" value="${esc(e.group_name || '')}" maxlength="60" list="grouplist" aria-label="Group for ${esc(e.name)}"></td><td>
-        <form method="post" action="/admin/employees/${encodeURIComponent(e.phone)}/delete" onsubmit="return confirm('Remove ${esc(e.name)} from the employee list? Their past quiz results are kept.')"><button class="link">Remove</button></form></td></tr>`).join('')}
+    <table id="emps"><tr><th>Name</th><th>Phone</th><th>Groups</th><th></th></tr>
+      ${emps.map((e) => `<tr data-s="${esc((e.name + ' ' + e.phone.replace(/\D/g, '') + ' ' + e.groups.map((g) => g.name).join(' ')).toLowerCase())}"><td>${esc(e.name)}</td><td>${esc(fmtPhone(e.phone))}</td>
+        <td class="tags">${tags(e)}</td><td class="rowacts">
+        <a href="/admin/employees/${enc(e.phone)}/edit">Edit</a> ·
+        <form method="post" action="/admin/employees/${enc(e.phone)}/delete" class="inline-form" data-confirm="Remove ${esc(e.name)} from the employee list? Their past quiz results are kept."><button class="link danger-link">Remove</button></form></td></tr>`).join('')}
     </table>
     <p class="muted none" hidden>No one matches that search.</p>
-    ${emps.length ? `<form method="post" action="/admin/employees/delete-all" onsubmit="return prompt('This removes everyone from the employee list. Past quiz results are kept. Type DELETE to confirm.') === 'DELETE'">
+    ${emps.length ? `<form method="post" action="/admin/employees/delete-all" data-confirm="Remove all ${emps.length} employees from the list? Their past quiz results are kept.">
       <button class="danger">Remove all employees</button></form>` : ''}
-    <script src="/admin.js"></script>
-    <script src="/employees.js"></script>`, { admin: true }));
+    <script src="/employees.js?v=${APP_VERSION}"></script>`, { admin: true }));
 }));
 
 app.post('/admin/employees/import', h(async (req, res) => {
   const { good, bad } = employeesFromCsv(String(req.body.csv || ''));
-  const group = String(req.body.group_all || '').trim().slice(0, 60);
-  if (group) good.forEach((e) => { e.group = group; });
-  const { added, updated } = await store.upsertEmployees(good);
-  let removed = 0;
-  // Only remove when a group is named and the upload actually had people in it.
-  if (group && req.body.replace === '1' && good.length) removed = await store.removeFromGroupExcept(group, good.map((e) => e.phone));
-  const badlines = bad.map((b) => `Line ${b.line}: ${b.text}`.slice(0, 120)).slice(0, 50).join('|');
-  res.redirect(`/admin/employees?added=${added}&updated=${updated}&removed=${removed}&group=${encodeURIComponent(group)}&bad=${bad.length}&badlines=${encodeURIComponent(badlines)}`);
+  const extra = String(req.body.group_all || '').trim().slice(0, 60);
+  good.forEach((e) => { e.groups = [...splitGroups(e.group), ...(extra ? [extra] : [])]; });
+  const r = await store.upsertEmployees(good);
+  res.redirect(`/admin/employees?${uploadQuery({ ...r, bad })}`);
 }));
 
 app.post('/admin/employees/add', h(async (req, res) => {
   const phone = normalizePhone(req.body.phone);
   const name = String(req.body.name || '').trim().slice(0, 100);
-  if (!phone || !name) return res.redirect(`/admin/employees?one=1&open=addone&added=0&updated=0&bad=1&badlines=${encodeURIComponent(`${name}, ${req.body.phone}`)}`);
-  const { added, updated } = await store.upsertEmployees([{ name, phone, group: String(req.body.group || '').slice(0, 60) }]);
+  if (!phone || !name) return res.redirect(`/admin/employees?one=1&open=addone&added=0&updated=0&bad=1&badlines=${enc(`${name}, ${req.body.phone}`)}`);
+  const { added, updated } = await store.upsertEmployees([{ name, phone, groups: splitGroups(req.body.group) }]);
   res.redirect(`/admin/employees?one=1&open=addone&added=${added}&updated=${updated}&bad=0`);
+}));
+
+const backToEmp = async (res, phone) => {
+  const e = await store.getEmployee(phone);
+  res.redirect(`/admin/employees${e ? `?q=${enc(e.name)}` : ''}`);
+};
+app.post('/admin/employees/:phone/groups/add', h(async (req, res) => {
+  const gid = await store.ensureGroup(req.body.group);
+  if (gid) await store.addToGroup(gid, [req.params.phone]);
+  await backToEmp(res, req.params.phone);
+}));
+app.post('/admin/employees/:phone/groups/remove', h(async (req, res) => {
+  await store.removeFromGroup(req.body.group, req.params.phone);
+  await backToEmp(res, req.params.phone);
+}));
+
+app.get('/admin/employees/:phone/edit', h(async (req, res) => {
+  const [e, groups] = await Promise.all([store.getEmployee(req.params.phone), store.listGroups()]);
+  if (!e) return res.redirect('/admin/employees');
+  const mine = new Set(e.groups.map((g) => g.id));
+  res.send(layout(`Edit ${e.name}`, `${adminTabs('employees')}
+    <p class="crumbs"><a href="/admin/employees">← Employees</a></p>
+    <h1>Edit employee</h1>
+    ${req.query.e ? `<p class="err">${esc(req.query.e)}</p>` : ''}
+    <form method="post" action="/admin/employees/${enc(e.phone)}/edit" class="card narrow-form">
+      <label>Full name <input name="name" required maxlength="100" value="${esc(e.name)}"></label>
+      <label>Mobile phone <input name="phone" required maxlength="20" inputmode="tel" value="${esc(fmtPhone(e.phone))}"></label>
+      <fieldset class="plain"><legend>Groups</legend>
+        ${groups.length ? `<div class="groupticks">${groups.map((g) => `<label class="chip"><input type="checkbox" name="groups" value="${g.id}" ${mine.has(g.id) ? 'checked' : ''}> ${esc(g.name)}</label>`).join('')}</div>` : '<p class="muted">No groups yet.</p>'}
+        <label>Add to a new group (optional) <input name="newgroup" maxlength="60" placeholder="New group name"></label>
+      </fieldset>
+      <p class="muted">Past quiz results stay with this person, even if you change the phone number.</p>
+      <button>Save</button> <a class="btn ghost" href="/admin/employees">Cancel</a>
+    </form>`, { admin: true }));
+}));
+
+app.post('/admin/employees/:phone/edit', h(async (req, res) => {
+  const old = req.params.phone;
+  const back = (msg) => res.redirect(`/admin/employees/${enc(old)}/edit?e=${enc(msg)}`);
+  const name = String(req.body.name || '').trim().slice(0, 100);
+  const phone = normalizePhone(req.body.phone);
+  if (!name) return back('Add a name.');
+  if (!phone) return back('That doesn\'t look like a valid US mobile number.');
+  const groupIds = [].concat(req.body.groups || []).filter((g) => /^\d+$/.test(g));
+  const extra = await store.ensureGroup(req.body.newgroup);
+  if (extra) groupIds.push(extra);
+  const err = await store.updateEmployee(old, { name, phone, groupIds });
+  if (err) return back(err);
+  res.redirect(`/admin/employees?msg=saved&q=${enc(name)}`);
 }));
 
 app.post('/admin/employees/:phone/delete', h(async (req, res) => {
   await store.deleteEmployee(req.params.phone);
   res.redirect('/admin/employees');
 }));
-app.post('/admin/employees/:phone/group', h(async (req, res) => {
-  await store.setGroup(req.params.phone, String(req.body.group || '').slice(0, 60));
-  res.sendStatus(204);
-}));
 app.post('/admin/employees/delete-all', h(async (req, res) => {
   await store.deleteAllEmployees();
   res.redirect('/admin/employees');
+}));
+
+/* ---------------- groups ---------------- */
+app.get('/admin/groups', h(async (req, res) => {
+  const groups = await store.listGroups();
+  res.send(layout('Groups', `${adminTabs('groups')}
+    <div class="row"><h1>Groups</h1></div>
+    ${req.query.msg === 'deleted' ? '<p class="okbox">Group deleted. Its people are still on the employee list.</p>' : ''}
+    <details class="panel" id="newgroup" ${groups.length ? '' : 'open'}>
+      <summary class="btn">+ Add a new group</summary>
+      <div class="card"><form method="post" action="/admin/groups" class="inline">
+        <input name="name" required maxlength="60" placeholder="Group name, e.g. Cage" aria-label="Group name"><button>Create group</button></form>
+        <p class="muted">Then add people to it by ticking employees, adding new people, or uploading a list.</p></div>
+    </details>
+    <p class="muted">An employee can be in several groups. When you send a quiz, you can send it to one or more groups.</p>
+    ${groups.length ? `<table class="quizlist"><tr><th>Group</th><th>People</th><th></th></tr>
+      ${groups.map((g) => `<tr><td><a href="/admin/groups/${g.id}"><b>${esc(g.name)}</b></a></td><td>${g.n}</td>
+        <td class="rowacts"><a href="/admin/groups/${g.id}">Open</a> · <form method="post" action="/admin/groups/${g.id}/delete" class="inline-form" data-confirm="${esc(`Are you sure you want to delete the group "${g.name}"? The people in it stay on the employee list.`)}"><button class="link danger-link">Delete</button></form></td></tr>`).join('')}</table>`
+      : '<p>No groups yet.</p>'}`, { admin: true }));
+}));
+
+app.post('/admin/groups', h(async (req, res) => {
+  const id = await store.ensureGroup(req.body.name);
+  res.redirect(id ? `/admin/groups/${id}` : '/admin/groups');
+}));
+
+app.get('/admin/groups/:id', h(async (req, res) => {
+  const [g, emps] = await Promise.all([store.getGroup(req.params.id), store.listEmployees()]);
+  if (!g) return res.redirect('/admin/groups');
+  const q = req.query;
+  const inG = (e) => e.groups.some((x) => x.id === g.id);
+  const members = emps.filter(inG), others = emps.filter((e) => !inG(e));
+  const otherGroups = (e) => e.groups.filter((x) => x.id !== g.id).map((x) => x.name).join(', ');
+  res.send(layout(g.name, `${adminTabs('groups')}
+    <p class="crumbs"><a href="/admin/groups">← Groups</a></p>
+    <div class="row"><h1>${esc(g.name)} <span class="muted">(${members.length})</span></h1>
+      <form method="post" action="/admin/groups/${g.id}/delete" class="inline-form" data-confirm="${esc(`Are you sure you want to delete the group "${g.name}"? The people in it stay on the employee list.`)}"><button class="ghost danger-link">Delete group</button></form></div>
+    ${q.e ? `<p class="err">${esc(q.e)}</p>` : ''}${q.msg === 'renamed' ? '<p class="okbox">Renamed.</p>' : ''}
+    ${q.msg === 'added' ? `<p class="okbox">Added ${Number(q.n) || 0} ${Number(q.n) === 1 ? 'person' : 'people'} to the group.</p>` : ''}${uploadMsg(q)}
+    <form method="post" action="/admin/groups/${g.id}/rename" class="inline rename">
+      <label for="gname">Group name</label><input id="gname" name="name" required maxlength="60" value="${esc(g.name)}"><button class="ghost">Rename</button></form>
+
+    <h2>Add people</h2>
+    <details class="panel" id="tick" ${q.open === 'tick' ? 'open' : ''}>
+      <summary class="btn">Tick employees to add</summary>
+      <div class="card">${others.length ? `<form method="post" action="/admin/groups/${g.id}/add" id="grpadd">
+        <input type="search" class="search" data-search="grpaddlist" placeholder="Search by name, phone or group">
+        <p class="muted"><button type="button" class="link" data-gpick="all">Select all shown</button> · <button type="button" class="link" data-gpick="none">Clear</button> · <span id="grpaddcount">0</span> selected</p>
+        <div class="picklist-wrap"><table id="grpaddlist">${others.map((e) => `<tr data-s="${esc((e.name + ' ' + e.phone.replace(/\D/g, '') + ' ' + e.groups.map((x) => x.name).join(' ')).toLowerCase())}">
+          <td><label class="radio"><input type="checkbox" name="phones" value="${esc(e.phone)}"> ${esc(e.name)}</label></td><td>${esc(fmtPhone(e.phone))}</td><td class="muted">${esc(e.groups.map((x) => x.name).join(', '))}</td></tr>`).join('')}</table></div>
+        <button>Add to ${esc(g.name)}</button></form>` : '<p class="muted">Everyone on the employee list is already in this group.</p>'}</div>
+    </details>
+    <details class="panel" id="addone" ${q.open === 'addone' ? 'open' : ''}>
+      <summary class="btn ghost">Add a new person</summary>
+      <div class="card"><form method="post" action="/admin/groups/${g.id}/addone" class="inline">
+        <input name="name" placeholder="Full name" required maxlength="100" autocomplete="off">
+        <input name="phone" placeholder="Mobile phone" required maxlength="20" inputmode="tel" autocomplete="off">
+        <button>Add</button></form>
+        <p class="muted">Adds them to the employee list and this group. If the phone number is already on the list, that person is added to the group.</p></div>
+    </details>
+    <details class="panel" id="bulk" ${q.open === 'bulk' ? 'open' : ''}>
+      <summary class="btn ghost">Bulk upload into this group</summary>
+      <div class="card">${uploadForm(`/admin/groups/${g.id}/import`, true)}</div>
+    </details>
+
+    <h2>People in ${esc(g.name)}</h2>
+    ${members.length ? `<input type="search" class="search" data-search="members" placeholder="Search this group" aria-label="Search this group">
+    <table id="members"><tr><th>Name</th><th>Phone</th><th>Other groups</th><th></th></tr>
+      ${members.map((e) => `<tr data-s="${esc((e.name + ' ' + e.phone.replace(/\D/g, '')).toLowerCase())}"><td>${esc(e.name)}</td><td>${esc(fmtPhone(e.phone))}</td><td class="muted">${esc(otherGroups(e))}</td>
+        <td class="rowacts"><a href="/admin/employees/${enc(e.phone)}/edit">Edit</a> ·
+          <form method="post" action="/admin/groups/${g.id}/remove" class="inline-form"><input type="hidden" name="phone" value="${esc(e.phone)}"><button class="link danger-link" title="Take out of this group (stays on the employee list)">Remove from group</button></form></td></tr>`).join('')}
+    </table><p class="muted none" hidden>No one matches that search.</p>` : '<p class="muted">Nobody in this group yet.</p>'}
+    <script src="/employees.js?v=${APP_VERSION}"></script>`, { admin: true }));
+}));
+
+const groupOr404 = async (req, res) => { const g = await store.getGroup(req.params.id); if (!g) res.redirect('/admin/groups'); return g; };
+app.post('/admin/groups/:id/rename', h(async (req, res) => {
+  const g = await groupOr404(req, res); if (!g) return;
+  const name = String(req.body.name || '').trim().slice(0, 60);
+  if (!name) return res.redirect(`/admin/groups/${g.id}`);
+  const ok = await store.renameGroup(g.id, name);
+  res.redirect(`/admin/groups/${g.id}?${ok ? 'msg=renamed' : `e=${enc(`There's already a group called "${name}".`)}`}`);
+}));
+app.post('/admin/groups/:id/delete', h(async (req, res) => {
+  await store.deleteGroup(req.params.id);
+  res.redirect('/admin/groups?msg=deleted');
+}));
+app.post('/admin/groups/:id/add', h(async (req, res) => {
+  const g = await groupOr404(req, res); if (!g) return;
+  const n = await store.addToGroup(g.id, [].concat(req.body.phones || []));
+  res.redirect(`/admin/groups/${g.id}?msg=added&n=${n}`);
+}));
+app.post('/admin/groups/:id/remove', h(async (req, res) => {
+  await store.removeFromGroup(req.params.id, String(req.body.phone || ''));
+  res.redirect(`/admin/groups/${req.params.id}`);
+}));
+app.post('/admin/groups/:id/addone', h(async (req, res) => {
+  const g = await groupOr404(req, res); if (!g) return;
+  const phone = normalizePhone(req.body.phone);
+  const name = String(req.body.name || '').trim().slice(0, 100);
+  if (!phone || !name) return res.redirect(`/admin/groups/${g.id}?one=1&open=addone&added=0&updated=0&bad=1&badlines=${enc(`${name}, ${req.body.phone}`)}`);
+  const { added, updated } = await store.upsertEmployees([{ name, phone, groups: [g.name] }]);
+  res.redirect(`/admin/groups/${g.id}?one=1&open=addone&added=${added}&updated=${updated}&bad=0`);
+}));
+app.post('/admin/groups/:id/import', h(async (req, res) => {
+  const g = await groupOr404(req, res); if (!g) return;
+  const { good, bad } = employeesFromCsv(String(req.body.csv || ''));
+  good.forEach((e) => { e.groups = [g.name]; });
+  const r = await store.upsertEmployees(good);
+  // Only take people out when the upload actually had people in it.
+  if (req.body.replace === '1' && good.length) r.removed = await store.removeFromGroupExcept(g.id, good.map((e) => e.phone));
+  res.redirect(`/admin/groups/${g.id}?${uploadQuery({ ...r, bad })}`);
 }));
 
 /* ---------------- employee-facing quiz ---------------- */
@@ -830,7 +1062,7 @@ function quizPage(quiz, { name, action, preview }) {
       <p class="err" id="formerr" hidden></p>
       <button ${preview ? 'disabled' : ''}>Submit quiz</button>
     </form>
-    <script src="/sign.js"></script>`);
+    <script src="/sign.js?v=${APP_VERSION}"></script>`);
 }
 
 app.get('/q/preview/:quizId', requireAdmin, h(async (req, res) => {
@@ -850,7 +1082,8 @@ function donePage(quiz, a, justNow) {
     <p>${justNow ? 'Your quiz has been submitted and signed.' : `You completed this quiz on ${fmtTime(a.completed_at)}.`}</p>
     <div class="score">${a.score} / ${total(quiz)}</div>
     <p>${pass ? 'You passed.' : `A passing score is ${quiz.pass_score}. Your manager may ask you to retake it.`}</p>
-    <p class="muted">${esc(quiz.title)} · You can close this page.</p></div>`);
+    <p class="muted">${esc(quiz.title)} · Your results are below so you know what to study. You can open this link again any time to see them.</p></div>
+    <div class="review-wrap">${answerReview(quiz, a.answers, true)}</div>`);
 }
 
 app.get('/q/:token', h(async (req, res) => {
@@ -889,6 +1122,7 @@ app.post('/q/:token', h(async (req, res) => {
 }));
 
 app.get('/healthz', (req, res) => res.send('ok'));
+app.get('/version', (req, res) => res.json({ version: APP_VERSION }));
 
 app.use((err, req, res, next) => {
   console.error(err);

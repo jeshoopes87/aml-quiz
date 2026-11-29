@@ -12,7 +12,7 @@
   }
   document.getElementById('imp')?.addEventListener('submit', (e) => {
     if (!document.getElementById('csvtext').value.trim()) { e.preventDefault(); alert('Choose a file (or paste rows) first.'); return; }
-    if (replace && replace.checked && !confirm(`Anyone in "${group.value.trim()}" who isn't in this upload will be removed from the employee list. Continue?`)) e.preventDefault();
+    if (replace && replace.checked && !confirm('Anyone in this group who isn\'t in this upload will be taken out of the group. They stay on the employee list. Continue?')) e.preventDefault();
   });
 
   const loadScript = (src) => new Promise((ok, fail) => {
