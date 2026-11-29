@@ -89,7 +89,7 @@ app.get('/admin', h(async (req, res) => {
   const counts = await Promise.all(quizzes.map((q) => store.quizCounts(q.id)));
   res.send(layout('Quizzes', `
     ${smsEnabled ? '' : '<p class="warn"><b>Text-it-yourself mode:</b> automatic texting (Twilio) isn\'t connected, so each quiz page gives you a <b>Copy link</b> and <b>Text</b> button per employee to send from your own phone.</p>'}
-    <div class="row"><h1>Quizzes</h1><a class="btn" href="/admin/quiz/new">+ New quiz</a></div>
+    <div class="row"><h1>Quizzes</h1><span><a class="btn ghost" href="/admin/quiz/import">Import quizzes</a> <a class="btn ghost" href="/admin/quiz/new#fromfile">Upload a quiz file</a> <a class="btn ghost" href="/admin/employees?open=bulk#bulk">Bulk upload employees</a> <a class="btn" href="/admin/quiz/new">+ New quiz</a></span></div>
     <p class="muted">${empCount} employees on file. <a href="/admin/employees">Manage employees</a></p>
     ${quizzes.length ? `<table><tr><th>Quiz</th><th>Links</th><th>Completed</th><th></th></tr>
       ${quizzes.map((q, i) => `<tr><td><a href="/admin/quiz/${q.id}">${esc(q.title)}</a></td>
@@ -155,8 +155,96 @@ function quizForm(quiz, action, locked) {
   </script>`;
 }
 
+/* ---------------- import / export quizzes as a file ---------------- */
+// File format: { "quizzes": [ { "title", "intro", "pass_score", "questions": [ { "text", "answers": [2-4 strings], "correct": index } ] } ] }
+function quizFromFile(q, n) {
+  const where = `Quiz ${n}${q && q.title ? ` ("${String(q.title).slice(0, 60)}")` : ''}`;
+  if (!q || typeof q.title !== 'string' || !q.title.trim()) return { error: `${where} has no title.` };
+  if (!Array.isArray(q.questions) || !q.questions.length) return { error: `${where} has no questions.` };
+  if (q.questions.length > MAX_QUESTIONS) return { error: `${where} has more than ${MAX_QUESTIONS} questions.` };
+  const questions = [];
+  for (const [i, x] of q.questions.entries()) {
+    const answers = Array.isArray(x && x.answers) ? x.answers.map((a) => String(a ?? '').trim()).filter(Boolean) : [];
+    const text = String((x && x.text) || '').trim();
+    if (!text) return { error: `${where}, question ${i + 1} has no text.` };
+    if (answers.length < 2 || answers.length > 4) return { error: `${where}, question ${i + 1} needs 2 to 4 answers.` };
+    const correct = Number(x.correct);
+    if (!Number.isInteger(correct) || correct < 0 || correct >= answers.length) return { error: `${where}, question ${i + 1} has no valid correct answer.` };
+    const out = { text: text.slice(0, 500), correct };
+    KEYS.forEach((k, j) => { out[k] = (answers[j] || '').slice(0, 300); });
+    questions.push(out);
+  }
+  return { quiz: {
+    title: q.title.trim().slice(0, 120), intro: String(q.intro || '').trim().slice(0, 1000),
+    pass_score: passScore(q.pass_score ?? Math.ceil(questions.length * 0.8), questions.length),
+    sms_message: String(q.sms_message || DEFAULT_MSG).slice(0, 300), questions,
+  } };
+}
+
+app.get('/admin/quiz/import', (req, res) => {
+  res.send(layout('Import quizzes', `
+    <h1>Import quizzes</h1>
+    <div class="card">
+      <p>Pick a quiz file (<code>.json</code>), or paste its contents below. A file can hold one quiz or several. Quizzes with the same name as one you already have are skipped, so importing the same file twice is safe.</p>
+      <form method="post" action="/admin/quiz/import" id="impq">
+        <input type="file" accept=".json,application/json,.txt" id="qfile">
+        <label>…or paste here <textarea name="data" id="qtext" rows="8" required></textarea></label>
+        <button>Import</button>
+      </form>
+    </div>
+    <script>
+      document.getElementById('qfile').addEventListener('change', (e) => {
+        const f = e.target.files[0]; if (f) f.text().then((t) => { document.getElementById('qtext').value = t; });
+      });
+    </script>`, { admin: true }));
+});
+
+app.post('/admin/quiz/import', h(async (req, res) => {
+  let data;
+  try { data = JSON.parse(String(req.body.data || '')); } catch { return formError(res, 'That file isn\'t a quiz file the app can read. Make sure you picked the .json quiz file.'); }
+  const list = Array.isArray(data) ? data : Array.isArray(data && data.quizzes) ? data.quizzes : [data];
+  const parsed = [];
+  for (const [i, q] of list.entries()) {
+    const r = quizFromFile(q, i + 1);
+    if (r.error) return formError(res, `${r.error} Nothing was imported.`);
+    parsed.push(r.quiz);
+  }
+  const existing = new Set((await store.listQuizzes()).map((q) => q.title.trim().toLowerCase()));
+  const added = [], skipped = [];
+  for (const q of parsed) {
+    if (existing.has(q.title.toLowerCase())) { skipped.push(q.title); continue; }
+    existing.add(q.title.toLowerCase());
+    added.push({ id: await store.createQuiz(q), q });
+  }
+  res.send(layout('Imported', `<div class="card narrow"><h1>Import done</h1>
+    ${added.length ? `<p>Added ${added.length} quiz${added.length === 1 ? '' : 'zes'}:</p><ul>${added.map(({ id, q }) => `<li><a href="/admin/quiz/${id}">${esc(q.title)}</a> (${q.questions.length} questions, pass with ${q.pass_score})</li>`).join('')}</ul>` : ''}
+    ${skipped.length ? `<p class="muted">Skipped because a quiz with that name already exists: ${skipped.map(esc).join(', ')}</p>` : ''}
+    <p><a href="/admin">← Back to quizzes</a></p></div>`, { admin: true }));
+}));
+
+app.get('/admin/quiz/:id/quiz.json', h(async (req, res) => {
+  const quiz = await store.getQuiz(req.params.id);
+  if (!quiz) return res.sendStatus(404);
+  const out = { quizzes: [{
+    title: quiz.title, intro: quiz.intro, pass_score: quiz.pass_score, sms_message: quiz.sms_message,
+    questions: quiz.questions.map((q) => ({ text: q.text, answers: opts(q).map((o) => o.text), correct: q.correct })),
+  }] };
+  const name = quiz.title.replace(/[^A-Za-z0-9 _-]+/g, '').trim().replace(/\s+/g, '-') || 'quiz';
+  res.set('Content-Disposition', `attachment; filename="${name}.json"`);
+  res.json(out);
+}));
+
 app.get('/admin/quiz/new', (req, res) => {
-  res.send(layout('New quiz', `<h1>New quiz</h1><p class="muted">Multiple-choice questions with up to 4 answers each. Add as many questions as you need.</p>${quizForm({}, '/admin/quiz', false)}`, { admin: true }));
+  res.send(layout('New quiz', `<h1>New quiz</h1>
+    <div class="card" id="fromfile">
+      <h2>Start from a file (optional)</h2>
+      <p class="muted">Pick a quiz you already have: a PDF, a Word file (.docx), or a photo of a paper quiz. The questions and choices are filled in below for you to check. Then pick the correct answer for each one and save. The file is read on this device; nothing is uploaded or paid for.</p>
+      <input type="file" id="quizfile" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,image/*">
+      <p id="filestatus" hidden></p>
+    </div>
+    <p class="muted">Or type it in: multiple-choice questions with up to 4 answers each. Add as many questions as you need.</p>
+    ${quizForm({}, '/admin/quiz', false)}
+    <script src="/quiz-from-file.js"></script>`, { admin: true }));
 });
 
 // Reads the questions from the form. Blank questions are skipped; blank answers are dropped and the rest re-lettered.
@@ -276,6 +364,7 @@ app.get('/admin/quiz/:id', h(async (req, res) => {
     <div class="row"><h1>${esc(quiz.title)}</h1>
       <span><a class="btn ghost" href="#again">Send again as a new round</a>
       <a class="btn ghost" href="/admin/quiz/${quiz.id}/edit">Edit quiz</a>
+      <a class="btn ghost" href="/admin/quiz/${quiz.id}/quiz.json" title="Save the questions as a file you can import again later">Save as file</a>
       <a class="btn ghost" href="/q/preview/${quiz.id}" target="_blank">Preview</a></span></div>
 
     <div class="stats">
@@ -481,32 +570,59 @@ app.post('/admin/result/:token/reset', h(async (req, res) => {
 /* ---------------- employees (name, phone, optional group) ---------------- */
 app.get('/admin/employees', h(async (req, res) => {
   const emps = await store.listEmployees();
-  const msg = req.query.added !== undefined
-    ? `<p class="okbox">Added ${Number(req.query.added)} new, updated ${Number(req.query.updated)} existing.${Number(req.query.bad) ? ` ${Number(req.query.bad)} lines were skipped (listed below).` : ''}</p>` : '';
-  const bad = req.query.badlines ? String(req.query.badlines).split('|').slice(0, 50) : [];
+  const q = req.query;
+  const msg = q.added !== undefined
+    ? `<p class="okbox">${q.one ? (Number(q.added) ? 'Added.' : Number(q.updated) ? 'That phone number was already on the list, so that person was updated.' : 'No changes: that person is already on the list.')
+        : `Added ${Number(q.added)} new, updated ${Number(q.updated)} existing${q.group ? ` in the group <b>${esc(q.group)}</b>` : ''}.`}
+      ${Number(q.removed) ? ` Removed ${Number(q.removed)} who weren't on the new list (their past results are kept).` : ''}
+      ${Number(q.bad) ? ` ${Number(q.bad)} line${Number(q.bad) === 1 ? ' was' : 's were'} skipped (listed below).` : ''}</p>` : '';
+  const bad = q.badlines ? String(q.badlines).split('|').slice(0, 50) : [];
+  const groups = [...emps.reduce((m, e) => (e.group_name ? m.set(e.group_name, (m.get(e.group_name) || 0) + 1) : m), new Map())].sort((a, b) => a[0].localeCompare(b[0]));
+  const ungrouped = emps.filter((e) => !e.group_name).length;
   res.send(layout('Employees', `
     <h1>Employees <span class="muted">(${emps.length})</span></h1>
     ${msg}${bad.length ? `<div class="warn"><b>Skipped lines</b> (missing name or not a valid US phone number):<ul>${bad.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
-    <div class="card">
-      <h2>Bulk upload</h2>
-      <p class="muted">Upload a CSV (from Excel: File → Save As → CSV) with a <b>name</b> column and a <b>phone</b> column. "First name" and "Last name" columns also work. Optional: a <b>group</b> column (or department, team, branch, location) so you can send a quiz to one group. Only name, phone and group are kept; any other columns, like addresses, are ignored. Uploading the same phone number again updates that person instead of adding a duplicate.</p>
-      <form method="post" action="/admin/employees/import" id="imp">
-        <input type="file" accept=".csv,text/csv,.txt" id="csvfile">
-        <label>…or paste rows here
-          <textarea name="csv" id="csvtext" rows="6" placeholder="name,phone,group&#10;Jane Smith,(555) 123-4567,Tellers&#10;John Doe,555-987-6543,Loan Officers"></textarea></label>
-        <button>Import</button>
-      </form>
-      <p class="muted"><a href="/sample-employees.csv">Download a sample CSV</a></p>
-    </div>
-    <div class="card">
-      <h2>Add one person</h2>
-      <form method="post" action="/admin/employees/add" class="inline">
-        <input name="name" placeholder="Full name" required maxlength="100">
-        <input name="phone" placeholder="Phone" required maxlength="20" inputmode="tel">
-        <input name="group" placeholder="Group (optional)" maxlength="60" list="grouplist">
-        <button>Add</button></form>
-    </div>
-    <datalist id="grouplist">${[...new Set(emps.map((e) => e.group_name).filter(Boolean))].sort().map((g) => `<option value="${esc(g)}">`).join('')}</datalist>
+
+    <details class="panel" id="bulk" ${q.open === 'bulk' ? 'open' : ''}>
+      <summary class="btn">Bulk upload employees</summary>
+      <div class="card">
+        <p>Upload an employee list from <b>Excel (.xlsx)</b> or a <b>CSV</b> file. It needs a <b>name</b> column (or "First name" and "Last name") and a <b>phone</b> column. Only name, phone and group are kept; other columns, like addresses, are ignored.</p>
+        <p class="muted">People already on the list (same phone number) are updated, not duplicated.</p>
+        <form method="post" action="/admin/employees/import" id="imp">
+          <input type="file" accept=".csv,.xlsx,.xls,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" id="csvfile">
+          <p id="filemsg" class="muted" hidden></p>
+          <label>Put everyone in this upload into this group (optional)
+            <input name="group_all" id="group_all" maxlength="60" list="grouplist" placeholder="e.g. Tellers, Cage, Night shift">
+          </label>
+          <p class="muted">Pick an existing group or type a new name. Leave it blank to use a group column from the file, if it has one.</p>
+          <label class="radio"><input type="checkbox" name="replace" value="1" id="replace" disabled>
+            &nbsp;This is the complete, current list for this group. Remove anyone in the group who isn't on it. (Their past quiz results are kept.)</label>
+          <details class="paste"><summary>…or paste rows instead of choosing a file</summary>
+            <textarea name="csv" id="csvtext" rows="6" placeholder="name,phone&#10;Jane Smith,(555) 123-4567&#10;John Doe,555-987-6543"></textarea>
+          </details>
+          <button>Upload list</button>
+        </form>
+        <p class="muted"><a href="/sample-employees.csv">Download a sample file</a></p>
+      </div>
+    </details>
+
+    <details class="panel" id="addone" ${q.open === 'addone' ? 'open' : ''}>
+      <summary class="btn ghost">Add one employee</summary>
+      <div class="card">
+        <form method="post" action="/admin/employees/add" class="inline">
+          <input name="name" placeholder="Full name" required maxlength="100" autocomplete="off">
+          <input name="phone" placeholder="Mobile phone" required maxlength="20" inputmode="tel" autocomplete="off">
+          <input name="group" placeholder="Group (optional)" maxlength="60" list="grouplist">
+          <button>Add employee</button></form>
+        <p class="muted">For a new hire. If the phone number is already on the list, that person's name and group are updated instead.</p>
+      </div>
+    </details>
+
+    <datalist id="grouplist">${groups.map(([g]) => `<option value="${esc(g)}">`).join('')}</datalist>
+    ${groups.length ? `<p class="groups">Groups:
+      <button type="button" class="chip" data-filter="">Everyone (${emps.length})</button>
+      ${groups.map(([g, n]) => `<button type="button" class="chip" data-filter="${esc(g.toLowerCase())}">${esc(g)} (${n})</button>`).join('')}
+      ${ungrouped ? `<span class="muted">· ${ungrouped} with no group</span>` : ''}</p>` : ''}
     <input type="search" class="search" data-search="emps" placeholder="Search by name, phone number or group" aria-label="Search employees">
     <table id="emps"><tr><th>Name</th><th>Phone</th><th>Group <span class="muted">(type to change)</span></th><th></th></tr>
       ${emps.map((e) => `<tr data-s="${esc((e.name + ' ' + e.phone.replace(/\D/g, '') + ' ' + (e.group_name || '')).toLowerCase())}"><td>${esc(e.name)}</td><td>${esc(fmtPhone(e.phone))}</td>
@@ -516,28 +632,28 @@ app.get('/admin/employees', h(async (req, res) => {
     <p class="muted none" hidden>No one matches that search.</p>
     ${emps.length ? `<form method="post" action="/admin/employees/delete-all" onsubmit="return prompt('This removes everyone from the employee list. Past quiz results are kept. Type DELETE to confirm.') === 'DELETE'">
       <button class="danger">Remove all employees</button></form>` : ''}
-    <script>
-      document.getElementById('csvfile').addEventListener('change', (e) => {
-        const f = e.target.files[0]; if (!f) return;
-        f.text().then((t) => { document.getElementById('csvtext').value = t; });
-      });
-    </script>
-    <script src="/admin.js"></script>`, { admin: true }));
+    <script src="/admin.js"></script>
+    <script src="/employees.js"></script>`, { admin: true }));
 }));
 
 app.post('/admin/employees/import', h(async (req, res) => {
   const { good, bad } = employeesFromCsv(String(req.body.csv || ''));
+  const group = String(req.body.group_all || '').trim().slice(0, 60);
+  if (group) good.forEach((e) => { e.group = group; });
   const { added, updated } = await store.upsertEmployees(good);
+  let removed = 0;
+  // Only remove when a group is named and the upload actually had people in it.
+  if (group && req.body.replace === '1' && good.length) removed = await store.removeFromGroupExcept(group, good.map((e) => e.phone));
   const badlines = bad.map((b) => `Line ${b.line}: ${b.text}`.slice(0, 120)).slice(0, 50).join('|');
-  res.redirect(`/admin/employees?added=${added}&updated=${updated}&bad=${bad.length}&badlines=${encodeURIComponent(badlines)}`);
+  res.redirect(`/admin/employees?added=${added}&updated=${updated}&removed=${removed}&group=${encodeURIComponent(group)}&bad=${bad.length}&badlines=${encodeURIComponent(badlines)}`);
 }));
 
 app.post('/admin/employees/add', h(async (req, res) => {
   const phone = normalizePhone(req.body.phone);
   const name = String(req.body.name || '').trim().slice(0, 100);
-  if (!phone || !name) return res.redirect(`/admin/employees?added=0&updated=0&bad=1&badlines=${encodeURIComponent(`${name}, ${req.body.phone}`)}`);
+  if (!phone || !name) return res.redirect(`/admin/employees?one=1&open=addone&added=0&updated=0&bad=1&badlines=${encodeURIComponent(`${name}, ${req.body.phone}`)}`);
   const { added, updated } = await store.upsertEmployees([{ name, phone, group: String(req.body.group || '').slice(0, 60) }]);
-  res.redirect(`/admin/employees?added=${added}&updated=${updated}&bad=0`);
+  res.redirect(`/admin/employees?one=1&open=addone&added=${added}&updated=${updated}&bad=0`);
 }));
 
 app.post('/admin/employees/:phone/delete', h(async (req, res) => {
@@ -557,19 +673,23 @@ app.post('/admin/employees/delete-all', h(async (req, res) => {
 function quizPage(quiz, { name, action, preview }) {
   return layout(quiz.title, `
     ${preview ? '<p class="warn">Preview: this is what employees see. Submitting is disabled.</p>' : ''}
-    <h1>${esc(quiz.title)}</h1>
-    ${name ? `<p>Hi ${esc(name.split(/\s+/)[0])}. This quiz is for <b>${esc(name)}</b>. If that isn't you, please don't continue.</p>` : ''}
-    ${quiz.intro ? `<p>${esc(quiz.intro).replace(/\n/g, '<br>')}</p>` : ''}
+    <div class="quiz-hero">
+      <h1>${esc(quiz.title)}</h1>
+      ${quiz.intro ? `<p>${esc(quiz.intro).replace(/\n/g, '<br>')}</p>` : ''}
+      <p>${total(quiz)} questions · then sign to confirm · about ${Math.max(2, Math.round(total(quiz) * 0.6))} minutes</p>
+      ${name ? `<span class="who-for">For <b>${esc(name)}</b>. If that isn't you, please stop here.</span>` : ''}
+    </div>
+    <div class="progress" aria-live="polite"><div class="bar"><span id="progbar"></span></div><small id="progtext">0 of ${total(quiz)} answered</small></div>
     <form method="post" action="${action}" id="quiz">
       ${quiz.questions.map((q, i) => `
-      <fieldset class="card q">
-        <legend>${i + 1}. ${esc(q.text)}</legend>
+      <fieldset class="card q" aria-labelledby="qt${i}">
+        <div class="qtext" id="qt${i}"><span class="qn">${i + 1}</span>${esc(q.text)}</div>
         ${opts(q).map(({ j, text }) => `
           <label class="choice"><input type="radio" name="a${i}" value="${j}" required> <span><b>${LETTERS[j]}.</b> ${esc(text)}</span></label>`).join('')}
       </fieldset>`).join('')}
 
-      <fieldset class="card">
-        <legend>Sign to confirm</legend>
+      <fieldset class="card sign-card" aria-labelledby="signh">
+        <h2 id="signh">Sign to confirm</h2>
         <label>Your full name <input name="signed_name" required maxlength="100" autocomplete="name"></label>
         <div class="sig-tabs">
           <button type="button" data-mode="drawn" class="on">Draw signature</button>
@@ -604,11 +724,13 @@ const validToken = (t) => /^[A-Za-z0-9]{6,20}$/.test(t);
 
 function donePage(quiz, a, justNow) {
   const pass = a.score >= quiz.pass_score;
-  return layout('Quiz complete', `<div class="card narrow">
+  return layout('Quiz complete', `<div class="card narrow done-card">
+    <div class="big">${pass ? '✅' : '📝'}</div>
     <h1>${justNow ? 'Thank you!' : 'Already completed'}</h1>
     <p>${justNow ? 'Your quiz has been submitted and signed.' : `You completed this quiz on ${fmtTime(a.completed_at)}.`}</p>
-    <p>Your score: <b>${a.score} out of ${total(quiz)}</b>${pass ? '. You passed.' : `. A passing score is ${quiz.pass_score}. Your manager may ask you to retake it.`}</p>
-    <p class="muted">You can close this page.</p></div>`);
+    <div class="score">${a.score} / ${total(quiz)}</div>
+    <p>${pass ? 'You passed.' : `A passing score is ${quiz.pass_score}. Your manager may ask you to retake it.`}</p>
+    <p class="muted">${esc(quiz.title)} · You can close this page.</p></div>`);
 }
 
 app.get('/q/:token', h(async (req, res) => {

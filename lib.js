@@ -4,15 +4,26 @@ const crypto = require('crypto');
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+const SHIELD = '<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="currentColor" opacity=".18"/><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m8.5 12 2.4 2.4 4.6-4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 function layout(title, body, { admin = false } = {}) {
+  const org = esc(process.env.ORG_NAME || 'Training Quiz');
   const nav = admin
-    ? `<nav><a href="/admin">Quizzes</a><a href="/admin/employees">Employees</a><form method="post" action="/admin/logout"><button class="link">Log out</button></form></nav>`
+    ? `<nav><a href="/admin" data-nav="quiz">Quizzes</a><a href="/admin/employees" data-nav="employees">Employees</a><form method="post" action="/admin/logout"><button class="link">Log out</button></form></nav>`
     : '';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(title)}</title><link rel="stylesheet" href="/style.css"></head>
-<body><header><strong>${esc(process.env.ORG_NAME || 'Training Quiz')}</strong>${nav}</header>
-<main>${body}</main></body></html>`;
+<meta name="theme-color" content="#0b2545">
+<title>${esc(title)}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css"></head>
+<body class="${admin ? 'admin' : 'public'}"><header class="top"><div class="top-in">
+<a class="brand" href="${admin ? '/admin' : '#'}">${SHIELD}<span><b>${org}</b><small>${admin ? 'Compliance Training Admin' : 'Compliance Training'}</small></span></a>${nav}</div></header>
+<main>${body}</main>
+<footer class="foot">${org} · Title 31 / BSA compliance training${admin ? '' : ' · Questions? Ask your supervisor.'}</footer>
+${admin ? `<script>(function(){var p=location.pathname;document.querySelectorAll('[data-nav]').forEach(function(a){if((a.dataset.nav==='employees')===(p.indexOf('/admin/employees')===0))a.classList.add('on')})})()</script>` : ''}
+</body></html>`;
 }
 
 // Minimal RFC-4180 style CSV parser (handles quotes, commas, newlines in quotes).

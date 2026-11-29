@@ -108,6 +108,11 @@ module.exports = {
   async setGroup(phone, group) {
     await q('UPDATE amlquiz.employees SET group_name = $2 WHERE phone = $1', [phone, (group || '').trim() || null]);
   },
+  // Removes people in a group who aren't in the given list (past results are kept).
+  async removeFromGroupExcept(group, phones) {
+    const r = await q('DELETE FROM amlquiz.employees WHERE group_name = $1 AND NOT (phone = ANY($2::text[])) RETURNING phone', [group, phones]);
+    return r.length;
+  },
   async employeeCount() {
     return (await one('SELECT count(*)::int AS n FROM amlquiz.employees')).n;
   },

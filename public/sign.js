@@ -44,3 +44,20 @@
     form.querySelector('button:not([type])').disabled = true;
   });
 })();
+
+// Progress bar: how many questions are answered.
+(function () {
+  const form = document.getElementById('quiz');
+  const bar = document.getElementById('progbar');
+  const label = document.getElementById('progtext');
+  if (!form || !bar) return;
+  const sets = [...form.querySelectorAll('fieldset.q')];
+  const update = () => {
+    const done = sets.filter((f) => f.querySelector('input:checked')).length;
+    sets.forEach((f) => f.classList.toggle('answered', !!f.querySelector('input:checked')));
+    bar.style.width = (sets.length ? (100 * done) / sets.length : 0) + '%';
+    label.textContent = done === sets.length ? `All ${sets.length} answered. Now sign below.` : `${done} of ${sets.length} answered`;
+  };
+  form.addEventListener('change', update);
+  update();
+})();
